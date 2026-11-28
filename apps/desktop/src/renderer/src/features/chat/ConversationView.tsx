@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as Collapsible from '@radix-ui/react-collapsible'
 import { AlertCircle, ChevronRight, Loader2 } from 'lucide-react'
 import {
@@ -66,19 +66,6 @@ function groupConsecutiveActivity(items: NonStageItem[]): GroupedRenderBlock[] {
     }
   }
   return blocks
-}
-
-function LiveElapsed({ startedAt }: { startedAt: string }): React.JSX.Element {
-  const [elapsed, setElapsed] = useState(() => Math.max(0, Date.now() - Date.parse(startedAt)))
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setElapsed(Math.max(0, Date.now() - Date.parse(startedAt)))
-    }, 1000)
-    return () => clearInterval(timer)
-  }, [startedAt])
-
-  return <span>{formatDurationZh(elapsed)}</span>
 }
 
 function StageDivider({
@@ -198,15 +185,6 @@ const TurnItem = memo(function TurnItem({ turn }: { turn: ProjectedTurn }): Reac
             durationMs={segments.length === 1 ? turn.durationMs : null}
           />
         ))}
-
-        {/* Active pulsing progress indicator */}
-        {isRunning && (
-          <div className="flex items-center gap-2 border-t border-[var(--border-hairline)] pt-3 text-caption text-[var(--text-muted)]">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            <span>CARE 正在执行</span>
-            <LiveElapsed startedAt={turn.startedAt} />
-          </div>
-        )}
 
         {/* Failure / RuntimeError block */}
         {(turn.failure || turn.runtimeError) && (
