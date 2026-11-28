@@ -213,7 +213,7 @@ function SettingsDialogBody({
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <div className="text-caption text-[var(--text-secondary)]">
-                已保存的 API Key 仅存在本机 `~/.care/settings.json`，接口绝不回传明文。
+                已保存的 API Key 仅存在本机 `~/.care/settings.json`。
               </div>
               <button
                 type="button"
@@ -227,7 +227,7 @@ function SettingsDialogBody({
 
             {profiles.length === 0 ? (
               <div className="rounded-xl border border-dashed border-[var(--border-card)] py-8 text-center text-ui text-[var(--text-muted)]">
-                暂无自定义模型配置（将沿用底层 `pi` 的默认模型）
+                暂无自定义模型配置（将沿用 `pi` 的默认模型）
               </div>
             ) : (
               <div className="space-y-3">

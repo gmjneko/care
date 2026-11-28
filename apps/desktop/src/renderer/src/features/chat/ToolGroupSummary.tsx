@@ -33,7 +33,7 @@ export function ThinkingBlock({
         <Brain className="h-3.5 w-3.5" strokeWidth={1.6} />
         <span>
           {item.streaming
-            ? '正在思考...'
+            ? '正在思考'
             : item.durationMs !== null
               ? `已思考 ${formatDurationZh(item.durationMs)}`
               : '已思考'}
