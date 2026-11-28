@@ -88,7 +88,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
 
     const controller = new AbortController()
     activeAbortController = controller
-    set({ activeRunId: runId, error: null })
+    set({ activeRunId: runId, threadState: null, error: null })
 
     void client.streamRunEvents(runId, {
       afterSeq,

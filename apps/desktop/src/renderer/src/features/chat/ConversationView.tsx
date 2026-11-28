@@ -238,13 +238,15 @@ export function ConversationView(): React.JSX.Element {
   const timeline = useMemo(() => projectEventsToTimeline(events), [events])
 
   const isRunning = Boolean(activeRunId) || timeline.isRunning
-  const pendingInterrupts =
-    threadState?.interrupts && threadState.interrupts.length > 0
+  const isResumable =
+    !isRunning && (threadState ? threadState.resumable : timeline.workflowInterrupts.length > 0)
+  const pendingInterrupts = !isResumable
+    ? []
+    : threadState
       ? threadState.interrupts
       : timeline.workflowInterrupts
-  const isResumable = Boolean(threadState?.resumable) || timeline.workflowInterrupts.length > 0
   const isAwaitingInput =
-    !isRunning && pendingInterrupts.some((item) => item.kind === 'awaiting_input')
+    isResumable && pendingInterrupts.some((item) => item.kind === 'awaiting_input')
 
   // Instant bottom-snap before paint on thread switch; smooth follow only for live updates near bottom.
   useLayoutEffect(() => {
@@ -282,12 +284,6 @@ export function ConversationView(): React.JSX.Element {
             timeline.turns.map((turn) => <TurnItem key={turn.id} turn={turn} />)
           )}
 
-          <InteractionBanner
-            liveInteractions={timeline.liveInteractions}
-            pendingInterrupts={pendingInterrupts}
-            resumable={isResumable}
-          />
-
           {error && (
             <div className="rounded-xl border border-[#f2c6c6] bg-[#fff5f5] px-3.5 py-2.5 text-ui text-[var(--status-danger)]">
               {error}
@@ -298,14 +294,20 @@ export function ConversationView(): React.JSX.Element {
         </div>
       </div>
 
-      {/* Floating bottom composer (30px horizontal padding matches 24px + 6px scrollbar gutter above) */}
+      {/* Floating bottom composer / unified HITL interaction dock */}
       <div className="shrink-0 px-[30px] pb-3 pt-1">
         <div className="mx-auto max-w-[760px]">
-          <ComposerCard
-            isRunning={isRunning}
-            isAwaitingInput={isAwaitingInput}
-            latestUsage={timeline.latestUsage}
-          />
+          <InteractionBanner
+            liveInteractions={timeline.liveInteractions}
+            pendingInterrupts={pendingInterrupts}
+            resumable={isResumable}
+          >
+            <ComposerCard
+              isRunning={isRunning}
+              isAwaitingInput={isAwaitingInput}
+              latestUsage={timeline.latestUsage}
+            />
+          </InteractionBanner>
           <div className="mt-1.5 text-center text-caption text-[var(--text-muted)]">
             内容由 AI 生成，请注意核实
           </div>
