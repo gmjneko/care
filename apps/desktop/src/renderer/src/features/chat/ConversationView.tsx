@@ -1,6 +1,14 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as Collapsible from '@radix-ui/react-collapsible'
-import { AlertCircle, ChevronRight, Loader2 } from 'lucide-react'
+import {
+  AlertCircle,
+  Check,
+  ChevronRight,
+  Copy,
+  Loader2,
+  MoreHorizontal,
+  Pencil
+} from 'lucide-react'
 import {
   formatDurationZh,
   formatStageLabel,
@@ -109,6 +117,137 @@ function TurnItemList({ items }: { items: NonStageItem[] }): React.JSX.Element {
   )
 }
 
+function formatMessageTime(iso: string): string {
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) return ''
+  const d = new Date(ms)
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${hh}:${mm}`
+}
+
+function UserMessageBubble({
+  text,
+  startedAt,
+  canEdit
+}: {
+  text: string
+  startedAt: string
+  canEdit: boolean
+}): React.JSX.Element {
+  const [copied, setCopied] = useState(false)
+  const timerRef = useRef<number | null>(null)
+  const timeLabel = useMemo(() => formatMessageTime(startedAt), [startedAt])
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    }
+  }, [])
+
+  const handleCopy = (): void => {
+    void navigator.clipboard.writeText(text).then(() => {
+      setCopied(true)
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+      timerRef.current = window.setTimeout(() => {
+        setCopied(false)
+        timerRef.current = null
+      }, 1600)
+    })
+  }
+
+  return (
+    <div className="flex justify-end">
+      <div className="group/user flex max-w-[78%] flex-col items-end">
+        <div className="rounded-2xl bg-[#f5f5f5] px-4 py-2.5 text-body text-black [-webkit-font-smoothing:auto] whitespace-pre-wrap">
+          {text}
+        </div>
+        <div
+          className={cn(
+            'flex items-center gap-0.5 pt-1 pr-0.5 text-caption text-[var(--text-secondary)] transition-opacity duration-150',
+            copied
+              ? 'opacity-100'
+              : 'opacity-0 group-hover/user:opacity-100 focus-within:opacity-100'
+          )}
+        >
+          {timeLabel && <span className="mr-1.5 tabular-nums select-none">{timeLabel}</span>}
+          <button
+            type="button"
+            onClick={handleCopy}
+            title={copied ? '已复制' : '复制'}
+            aria-label={copied ? '已复制' : '复制'}
+            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            {copied ? (
+              <Check className="h-4 w-4 text-[var(--text-primary)]" strokeWidth={1.85} />
+            ) : (
+              <Copy className="h-4 w-4" strokeWidth={1.85} />
+            )}
+          </button>
+          {canEdit && (
+            <button
+              type="button"
+              title="编辑消息"
+              aria-label="编辑消息"
+              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Pencil className="h-4 w-4" strokeWidth={1.85} />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function ReplyActionBar({ content }: { content: string }): React.JSX.Element {
+  const [copied, setCopied] = useState(false)
+  const timerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    }
+  }, [])
+
+  const handleCopy = (): void => {
+    void navigator.clipboard.writeText(content).then(() => {
+      setCopied(true)
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+      timerRef.current = window.setTimeout(() => {
+        setCopied(false)
+        timerRef.current = null
+      }, 1600)
+    })
+  }
+
+  return (
+    <div className="-ml-1.5 flex items-center gap-1 pt-0.5">
+      <button
+        type="button"
+        onClick={handleCopy}
+        title={copied ? '已复制' : '复制'}
+        aria-label={copied ? '已复制' : '复制'}
+        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+      >
+        {copied ? (
+          <Check className="h-4 w-4 text-[var(--text-primary)]" strokeWidth={1.85} />
+        ) : (
+          <Copy className="h-4 w-4" strokeWidth={1.85} />
+        )}
+      </button>
+      <button
+        type="button"
+        title="更多操作"
+        aria-label="更多操作"
+        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+      >
+        <MoreHorizontal className="h-4 w-4" strokeWidth={1.85} />
+      </button>
+    </div>
+  )
+}
+
 function StageSegmentView({
   segment,
   isRunning,
@@ -154,25 +293,32 @@ function StageSegmentView({
           )}
 
           <MarkdownRenderer content={finalItem.text} />
+          <ReplyActionBar content={finalItem.text} />
         </>
       )}
     </div>
   )
 }
 
-const TurnItem = memo(function TurnItem({ turn }: { turn: ProjectedTurn }): React.JSX.Element {
+const TurnItem = memo(function TurnItem({
+  turn,
+  canEditUserMessage
+}: {
+  turn: ProjectedTurn
+  canEditUserMessage: boolean
+}): React.JSX.Element {
   const isRunning = turn.status === 'running'
   const segments = useMemo(() => splitByStage(turn.items), [turn.items])
 
   return (
-    <div className="space-y-4">
-      {/* Right-aligned soft user message bubble */}
+    <div className="space-y-2">
+      {/* Right-aligned soft user message bubble with hover actions */}
       {turn.userText && (
-        <div className="flex justify-end">
-          <div className="max-w-[78%] rounded-2xl bg-[var(--bg-subtle)] px-4 py-2.5 text-body text-[var(--text-primary)] whitespace-pre-wrap">
-            {turn.userText}
-          </div>
-        </div>
+        <UserMessageBubble
+          text={turn.userText}
+          startedAt={turn.startedAt}
+          canEdit={canEditUserMessage}
+        />
       )}
 
       {/* Assistant turn output */}
@@ -226,6 +372,13 @@ export function ConversationView(): React.JSX.Element {
   const isAwaitingInput =
     isResumable && pendingInterrupts.some((item) => item.kind === 'awaiting_input')
 
+  const lastUserTurnId = useMemo(() => {
+    for (let i = timeline.turns.length - 1; i >= 0; i--) {
+      if (timeline.turns[i].userText) return timeline.turns[i].id
+    }
+    return null
+  }, [timeline.turns])
+
   // Instant bottom-snap before paint on thread switch; smooth follow only for live updates near bottom.
   useLayoutEffect(() => {
     const el = scrollContainerRef.current
@@ -259,7 +412,13 @@ export function ConversationView(): React.JSX.Element {
               <span>正在加载历史会话...</span>
             </div>
           ) : (
-            timeline.turns.map((turn) => <TurnItem key={turn.id} turn={turn} />)
+            timeline.turns.map((turn) => (
+              <TurnItem
+                key={turn.id}
+                turn={turn}
+                canEditUserMessage={turn.id === lastUserTurnId && !isRunning}
+              />
+            ))
           )}
 
           {error && (

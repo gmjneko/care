@@ -495,10 +495,11 @@ body,
 
 /* Clean Markdown typography inside assistant messages */
 .care-prose {
-  color: var(--text-primary);
+  color: #000000;
   font-size: var(--text-body);
   line-height: var(--text-body--line-height);
   word-break: break-word;
+  -webkit-font-smoothing: auto;
 }
 
 .care-prose > :first-child {
@@ -514,7 +515,7 @@ body,
 .care-prose h3,
 .care-prose h4 {
   font-weight: 600;
-  color: var(--text-primary);
+  color: #000000;
   margin-top: 1.25em;
   margin-bottom: 0.5em;
   line-height: 1.35;
