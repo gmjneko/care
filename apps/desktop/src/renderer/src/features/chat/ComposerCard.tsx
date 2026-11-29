@@ -150,7 +150,7 @@ export function ComposerCard({
   return (
     <div
       className={cn(
-        'rounded-[20px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-[var(--shadow-composer)] transition-[border-color,box-shadow] focus-within:border-[var(--border-card)]',
+        'rounded-[20px] bg-[var(--bg-surface)] shadow-[var(--shadow-composer)] transition-shadow focus-within:shadow-[var(--shadow-composer-focus)]',
         className
       )}
     >

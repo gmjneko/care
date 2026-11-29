@@ -368,7 +368,7 @@ export function InteractionBanner({
   }
 
   return (
-    <div className="care-fade-up rounded-[20px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-[var(--shadow-composer)]">
+    <div className="care-fade-up rounded-[20px] bg-[var(--bg-surface)] shadow-[var(--shadow-composer)]">
       {/* Header: title + optional pager + minimize */}
       <div className="flex items-start justify-between gap-3 px-5 pb-2.5 pt-4">
         <div className="min-w-0 flex-1">
