@@ -12,12 +12,11 @@ from agent_runtime.workflows.single_agent import (
 
 BUILTIN_WORKFLOWS: tuple[WorkflowDefinition, ...] = (
     SINGLE_AGENT_WORKFLOW,
-    PLAN_AND_EXECUTE_WORKFLOW,
 )
 
 
 def create_default_workflow_registry() -> WorkflowRegistry:
-    """Create a WorkflowRegistry pre-populated with all built-in workflows."""
+    """Create a WorkflowRegistry pre-populated with default workflows."""
     return WorkflowRegistry(BUILTIN_WORKFLOWS)
 
 

@@ -23,6 +23,16 @@ interface RuntimeStoreState {
   saveSettings: (update: LocalSettingsUpdate) => Promise<LocalSettingsResponse>
 }
 
+export function resolveWorkflowId(
+  workflows: readonly WorkflowInfo[],
+  preferredId: string | null,
+  activeId: string | null
+): string | null {
+  const requestedId = activeId ?? preferredId
+  if (workflows.some(({ name }) => name === requestedId)) return requestedId
+  return activeId === null ? (workflows[0]?.name ?? null) : null
+}
+
 export const useRuntimeStore = create<RuntimeStoreState>((set, get) => ({
   connection: null,
   client: null,
@@ -34,7 +44,7 @@ export const useRuntimeStore = create<RuntimeStoreState>((set, get) => ({
 
   initialize: async () => {
     if (get().initializing) return
-    set({ initializing: true, error: null })
+    set({ initializing: true, workflows: [], error: null })
     try {
       const conn = await window.careDesktop.getRuntimeConnection()
       if (conn.status === 'error' || !conn.baseUrl) {
@@ -61,7 +71,7 @@ export const useRuntimeStore = create<RuntimeStoreState>((set, get) => ({
   },
 
   restartSidecar: async () => {
-    set({ initializing: true, error: null })
+    set({ initializing: true, workflows: [], error: null })
     try {
       const conn = await window.careDesktop.restartSidecar()
       if (conn.status === 'error' || !conn.baseUrl) {

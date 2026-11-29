@@ -69,12 +69,10 @@ def _run_main_subprocess(
     )
 
 
-def test_main_continuous_console_handles_interactive_plan_and_execute_over_non_tty_stdin(
+def test_main_continuous_console_runs_explicit_plan_and_execute_over_non_tty_stdin(
     tmp_path: Path,
 ) -> None:
-    """Default main.py runs interactive plan_and_execute: chat in planner, /next to executor
-    (forking planner context), chat in executor without jumping back, /next to finish, then task 2.
-    """
+    """An explicitly supplied builder runs planner and executor across interactive turns."""
     stdin_script = (
         "\n".join(
             [
@@ -95,7 +93,11 @@ def test_main_continuous_console_handles_interactive_plan_and_execute_over_non_t
         tmp_path=tmp_path,
         scenario="stateful_chat",
         stdin_text=stdin_script,
-        code="import main; raise SystemExit(main.run(workflow='plan_and_execute'))",
+        code=(
+            "import main; from agent_runtime.workflows import "
+            "build_plan_and_execute_workflow; "
+            "raise SystemExit(main.run(workflow=build_plan_and_execute_workflow))"
+        ),
     )
 
     assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
@@ -103,7 +105,7 @@ def test_main_continuous_console_handles_interactive_plan_and_execute_over_non_t
 
     assert "[workflow.interrupted] [planner(awaiting_input)]" in stdout
     assert "[workflow.interrupted] [executor(awaiting_input)]" in stdout
-    assert "[workflow.resumed] workflow=plan_and_execute" in stdout
+    assert "[workflow.resumed] workflow=build_plan_and_execute_workflow" in stdout
     assert "[node.started] node=executor" in stdout
     assert "[workflow.completed] status=completed" in stdout
     assert "已放弃未完成轮次" in stdout
@@ -128,7 +130,7 @@ def test_main_continuous_console_handles_interactive_plan_and_execute_over_non_t
     assert node_payloads[4]["turn_count"] == 3
     assert "Refactor config" in node_payloads[4]["history"][-1]
 
-    assert stdout.count("[workflow.started] workflow=plan_and_execute") == 2
+    assert stdout.count("[workflow.started] workflow=build_plan_and_execute_workflow") == 2
 
     lifecycle = [
         line
@@ -155,13 +157,28 @@ def test_main_continuous_console_handles_interactive_plan_and_execute_over_non_t
     assert "[node.started] node=executor role=executor adapter=pi" in lifecycle
 
 
+def test_main_entrypoint_uses_registered_single_agent_by_default(tmp_path: Path) -> None:
+    proc = _run_main_subprocess(
+        tmp_path=tmp_path,
+        scenario="standard",
+        stdin_text="Do the task\nexit\n",
+    )
+
+    assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
+    assert "[workflow.started] workflow=single_agent" in proc.stdout
+    assert "[node.started] node=agent" in proc.stdout
+    assert "workflow=plan_and_execute" not in proc.stdout
+
+
 def test_main_resumes_interrupted_thread_across_restarts_without_rerunning_planner(
     tmp_path: Path,
 ) -> None:
     """Exiting mid-wait keeps checkpoint; restarting with same thread_id resumes in place."""
     run_code = (
         "import main\n"
-        "raise SystemExit(main.run(prompt='Implement cache', workflow='plan_and_execute', "
+        "from agent_runtime.workflows import build_plan_and_execute_workflow\n"
+        "raise SystemExit(main.run(prompt='Implement cache', "
+        "workflow=build_plan_and_execute_workflow, "
         "thread_id='resume-cli-1'))"
     )
     # Process 1 exits cleanly while paused at planner(awaiting_input).
@@ -178,7 +195,8 @@ def test_main_resumes_interrupted_thread_across_restarts_without_rerunning_plann
     # Process 2 attaches to the same thread_id, advances planner -> executor, then finishes.
     resume_code = (
         "import main\n"
-        "raise SystemExit(main.run(prompt=None, workflow='plan_and_execute', "
+        "from agent_runtime.workflows import build_plan_and_execute_workflow\n"
+        "raise SystemExit(main.run(prompt=None, workflow=build_plan_and_execute_workflow, "
         "thread_id='resume-cli-1'))"
     )
     second = _run_main_subprocess(

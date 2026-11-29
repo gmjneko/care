@@ -6,7 +6,7 @@ import type {
   ThreadState,
   ThreadSummary
 } from '@renderer/sdk/runtime-types'
-import { useRuntimeStore } from './runtime-store'
+import { resolveWorkflowId, useRuntimeStore } from './runtime-store'
 import { useWorkbenchStore } from './workbench-store'
 
 interface SessionStoreState {
@@ -182,7 +182,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
       const wb = useWorkbenchStore.getState()
       wb.setActivePage('chat')
       wb.setSelectedWorkspace(thread.workspace_dir)
-      wb.setSelectedWorkflow(thread.workflow_id)
 
       set({
         activeThreadId: thread.thread_id,
@@ -225,7 +224,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
     submitPrompt: async (prompt) => {
       const trimmed = prompt.trim()
       if (!trimmed) return
-      const client = useRuntimeStore.getState().client
+      const { client, workflows } = useRuntimeStore.getState()
       if (!client) {
         set({ error: '本地 Runtime 尚未就绪' })
         return
@@ -233,6 +232,13 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
 
       const wb = useWorkbenchStore.getState()
       const state = get()
+      const workflowId = resolveWorkflowId(workflows, wb.selectedWorkflowId, state.activeWorkflowId)
+      if (!workflowId) {
+        set({
+          error: state.activeWorkflowId ? '此会话的工作流已不可用' : '暂无可用工作流'
+        })
+        return
+      }
 
       // If current thread is paused in awaiting_input or resumable interrupt, route to resume
       if (state.activeThreadId && state.threadState?.resumable) {
@@ -246,7 +252,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
         return
       }
 
-      const workflowId = state.activeWorkflowId || wb.selectedWorkflowId
       const threadId = state.activeThreadId || createThreadId()
 
       set({

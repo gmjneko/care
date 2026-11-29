@@ -32,6 +32,7 @@ from agent_runtime.orchestrator import (
     ResumeInput,
     SqlitePersistenceBackend,
     ThreadSummary,
+    WorkflowRegistry,
     WorkflowRunner,
     WorkflowState,
     build_agent_node,
@@ -48,9 +49,15 @@ from agent_runtime.protocol import (
     WorkflowInterruptedEvent,
     WorkflowResumedEvent,
 )
-from agent_runtime.workflows import create_default_workflow_registry
+from agent_runtime.workflows import PLAN_AND_EXECUTE_WORKFLOW, create_default_workflow_registry
 
 FAKE_PI_SCRIPT = Path(__file__).resolve().parents[1] / "fakes" / "fake_pi_rpc.py"
+
+
+def _test_workflow_registry() -> WorkflowRegistry:
+    registry = create_default_workflow_registry()
+    registry.register(PLAN_AND_EXECUTE_WORKFLOW)
+    return registry
 
 
 def _make_runner(scenario: str, *, checkpoint_db: str | Path) -> WorkflowRunner:
@@ -62,7 +69,7 @@ def _make_runner(scenario: str, *, checkpoint_db: str | Path) -> WorkflowRunner:
     )
     return WorkflowRunner(
         AdapterRegistry({"pi": adapter}),
-        create_default_workflow_registry(),
+        _test_workflow_registry(),
         persistence=SqlitePersistenceBackend(checkpoint_db),
     )
 
@@ -1704,7 +1711,7 @@ async def test_workflow_runner_operates_with_custom_non_sqlite_persistence_backe
     backend = _MemoryPersistenceBackend()
     async with WorkflowRunner(
         AdapterRegistry({"pi": adapter}),
-        create_default_workflow_registry(),
+        _test_workflow_registry(),
         persistence=backend,
     ) as runner:
         run1 = [
@@ -2832,7 +2839,7 @@ async def test_session_inheritance_auto_inherits_warns_on_override_and_supports_
     }
     async with WorkflowRunner(
         AdapterRegistry({"pi_a": adapter_a, "pi_b": adapter_b}),
-        create_default_workflow_registry(),
+        _test_workflow_registry(),
     ) as cross_runner:
         async for _ in cross_runner.run(
             "plan_and_execute",
@@ -2861,7 +2868,7 @@ async def test_session_inheritance_auto_inherits_warns_on_override_and_supports_
 
     async with WorkflowRunner(
         AdapterRegistry({"no_fork": _NoForkAdapter()}),
-        create_default_workflow_registry(),
+        _test_workflow_registry(),
     ) as no_fork_runner:
         with pytest.raises(AdapterCapabilityError, match="forking persisted sessions"):
             async for _ in no_fork_runner.run(

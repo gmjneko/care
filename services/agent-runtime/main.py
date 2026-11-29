@@ -39,7 +39,7 @@ from agent_runtime.protocol import (
 from agent_runtime.runtime import RunManager
 from agent_runtime.workflows import create_default_workflow_registry
 
-WorkflowName = Literal["single_agent", "plan_and_execute"]
+WorkflowName = Literal["single_agent"]
 
 _EXIT_COMMANDS = frozenset({"exit", "quit", "/exit", "/quit"})
 
@@ -53,8 +53,8 @@ def main() -> int:
     return run(
         # 初始提示词：None 时直接在控制台连续输入；填入文本则先执行首轮，随后继续控制台交互
         prompt=None,
-        # 内置工作流: "single_agent" | "plan_and_execute"
-        workflow="plan_and_execute",
+        # 默认工作流: "single_agent"
+        workflow="single_agent",
         # Agent 工作目录（默认当前目录，支持相对路径、绝对路径或 ~）
         cwd=".",
         # 会话线程 ID：None 时本次会话自动生成并跨轮复用；设为固定值（如 "demo-1"）可跨进程续聊

@@ -24,6 +24,7 @@ from agent_runtime.adapters import (
 from agent_runtime.orchestrator import (
     AgentNodeConfig,
     SqlitePersistenceBackend,
+    WorkflowRegistry,
     WorkflowRunner,
     WorkflowState,
     build_agent_node,
@@ -45,9 +46,18 @@ from agent_runtime.settings import (
     load_local_settings,
     save_local_settings,
 )
-from agent_runtime.workflows import create_default_workflow_registry
+from agent_runtime.workflows import (
+    PLAN_AND_EXECUTE_WORKFLOW,
+    create_default_workflow_registry,
+)
 
 FAKE_PI_SCRIPT = Path(__file__).resolve().parents[1] / "fakes" / "fake_pi_rpc.py"
+
+
+def _test_workflow_registry() -> WorkflowRegistry:
+    registry = create_default_workflow_registry()
+    registry.register(PLAN_AND_EXECUTE_WORKFLOW)
+    return registry
 
 
 def _make_runner(scenario: str, *, checkpoint_db: str | Path = ":memory:") -> WorkflowRunner:
@@ -59,7 +69,7 @@ def _make_runner(scenario: str, *, checkpoint_db: str | Path = ":memory:") -> Wo
     )
     return WorkflowRunner(
         AdapterRegistry({"pi": adapter}),
-        create_default_workflow_registry(),
+        _test_workflow_registry(),
         persistence=SqlitePersistenceBackend(checkpoint_db),
     )
 

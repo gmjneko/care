@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from agent_runtime.adapters import AdapterProtocolError, AdapterRegistry, PiRpcAdapter, PiRpcConfig
-from agent_runtime.orchestrator import SqlitePersistenceBackend, WorkflowRunner
+from agent_runtime.orchestrator import SqlitePersistenceBackend, WorkflowRegistry, WorkflowRunner
 from agent_runtime.protocol import (
     InteractionRequestEvent,
     InteractionResponse,
@@ -21,9 +21,15 @@ from agent_runtime.protocol import (
     WorkflowInterruptedEvent,
 )
 from agent_runtime.runtime import RunManager
-from agent_runtime.workflows import create_default_workflow_registry
+from agent_runtime.workflows import PLAN_AND_EXECUTE_WORKFLOW, create_default_workflow_registry
 
 FAKE_PI_SCRIPT = Path(__file__).resolve().parents[1] / "fakes" / "fake_pi_rpc.py"
+
+
+def _test_workflow_registry() -> WorkflowRegistry:
+    registry = create_default_workflow_registry()
+    registry.register(PLAN_AND_EXECUTE_WORKFLOW)
+    return registry
 
 
 def _make_manager(scenario: str, *, checkpoint_db: str | Path = ":memory:") -> RunManager:
@@ -35,7 +41,7 @@ def _make_manager(scenario: str, *, checkpoint_db: str | Path = ":memory:") -> R
     )
     runner = WorkflowRunner(
         AdapterRegistry({"pi": adapter}),
-        create_default_workflow_registry(),
+        _test_workflow_registry(),
         persistence=SqlitePersistenceBackend(checkpoint_db),
     )
     return RunManager(runner)

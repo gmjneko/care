@@ -19,11 +19,19 @@ from pydantic import SecretStr
 from agent_runtime.adapters import AdapterRegistry, PiRpcAdapter, PiRpcConfig
 from agent_runtime.app import create_app
 from agent_runtime.config import ServerConfig
+from agent_runtime.orchestrator import WorkflowRegistry
 from agent_runtime.protocol import RuntimeEvent
 from agent_runtime.settings import LocalSettings, ModelProfile, save_local_settings
+from agent_runtime.workflows import PLAN_AND_EXECUTE_WORKFLOW, create_default_workflow_registry
 
 FAKE_PI_SCRIPT = Path(__file__).resolve().parents[1] / "fakes" / "fake_pi_rpc.py"
 SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts"
+
+
+def _test_workflow_registry() -> WorkflowRegistry:
+    registry = create_default_workflow_registry()
+    registry.register(PLAN_AND_EXECUTE_WORKFLOW)
+    return registry
 
 
 def _make_fake_adapters(scenario: str) -> AdapterRegistry:
@@ -42,7 +50,11 @@ def _make_app(
     config: ServerConfig | None = None,
 ) -> FastAPI:
     cfg = config if config is not None else ServerConfig(checkpoint_db=":memory:")
-    return create_app(cfg, adapter_registry=_make_fake_adapters(scenario))
+    return create_app(
+        cfg,
+        adapter_registry=_make_fake_adapters(scenario),
+        workflow_registry=_test_workflow_registry(),
+    )
 
 
 @contextlib.asynccontextmanager
@@ -162,12 +174,12 @@ async def _wait_for_run_done(
 
 
 async def test_auth_healthz_and_discovery() -> None:
-    app = _make_app(
-        "standard",
-        config=ServerConfig(
+    app = create_app(
+        ServerConfig(
             auth_token=SecretStr("sidecar-token-abc"),
             checkpoint_db=":memory:",
         ),
+        adapter_registry=_make_fake_adapters("standard"),
     )
 
     async with _running_client(app) as anon:
@@ -188,7 +200,7 @@ async def test_auth_healthz_and_discovery() -> None:
         wf_resp = await anon.get("/workflows", headers=auth_headers)
         assert wf_resp.status_code == 200
         wf_names = {item["name"] for item in wf_resp.json()}
-        assert {"single_agent", "plan_and_execute"}.issubset(wf_names)
+        assert wf_names == {"single_agent"}
 
         ad_resp = await anon.get("/adapters", headers=auth_headers)
         assert ad_resp.status_code == 200

@@ -1,17 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import {
-  ArrowUp,
-  Bot,
-  ChevronDown,
-  GitBranch,
-  Pause,
-  Settings2,
-  Square,
-  Workflow
-} from 'lucide-react'
+import { ArrowUp, ChevronDown, GitBranch, Pause, Settings2, Square, Workflow } from 'lucide-react'
 import type { ThinkingLevel, TokenUsage } from '@renderer/sdk/runtime-types'
-import { useRuntimeStore } from '@renderer/stores/runtime-store'
+import { resolveWorkflowId, useRuntimeStore } from '@renderer/stores/runtime-store'
 import { useSessionStore } from '@renderer/stores/session-store'
 import { useWorkbenchStore } from '@renderer/stores/workbench-store'
 import { cn } from '@renderer/ui/cn'
@@ -63,6 +54,7 @@ export function ComposerCard({
   const workflows = useRuntimeStore((s) => s.workflows)
   const settings = useRuntimeStore((s) => s.settings)
   const connection = useRuntimeStore((s) => s.connection)
+  const initializing = useRuntimeStore((s) => s.initializing)
 
   const selectedWorkflowId = useWorkbenchStore((s) => s.selectedWorkflowId)
   const setSelectedWorkflow = useWorkbenchStore((s) => s.setSelectedWorkflow)
@@ -73,6 +65,7 @@ export function ComposerCard({
   const setSettingsOpen = useWorkbenchStore((s) => s.setSettingsOpen)
 
   const activeThreadId = useSessionStore((s) => s.activeThreadId)
+  const activeWorkflowId = useSessionStore((s) => s.activeWorkflowId)
   const submitting = useSessionStore((s) => s.submitting)
   const submitPrompt = useSessionStore((s) => s.submitPrompt)
   const sendFollowUp = useSessionStore((s) => s.sendFollowUp)
@@ -105,15 +98,13 @@ export function ComposerCard({
     setSelectedThinkingLevel(level)
   }
 
-  const currentWorkflow = workflows.find((w) => w.name === selectedWorkflowId)
+  const workflowId = resolveWorkflowId(workflows, selectedWorkflowId, activeWorkflowId)
   const workflowLabel =
-    selectedWorkflowId === 'plan_and_execute'
-      ? 'Plan & Execute'
-      : selectedWorkflowId === 'single_agent'
-        ? 'Single Agent'
-        : (currentWorkflow?.name ?? selectedWorkflowId)
+    activeWorkflowId ?? workflowId ?? (initializing ? '加载工作流…' : '无可用工作流')
 
   const runtimeReady = connection?.status === 'ready' || connection?.status === 'attached'
+  const canSelectWorkflow = runtimeReady && !activeThreadId && workflows.length > 0
+  const canSubmit = runtimeReady && Boolean(workflowId) && !submitting
 
   const effectivePlaceholder =
     placeholder ??
@@ -125,7 +116,7 @@ export function ComposerCard({
 
   const handleSend = async (mode: 'normal' | 'steer' = 'normal'): Promise<void> => {
     const trimmed = text.trim()
-    if (!trimmed) return
+    if (!trimmed || (!isRunning && !canSubmit)) return
     setText('')
     if (isRunning) {
       if (mode === 'steer') {
@@ -181,7 +172,7 @@ export function ComposerCard({
         <div className="flex min-w-0 items-center gap-1">
           {/* Workflow selector (locked once a thread starts) */}
           <DropdownMenu.Root>
-            <DropdownMenu.Trigger asChild disabled={Boolean(activeThreadId)}>
+            <DropdownMenu.Trigger asChild disabled={!canSelectWorkflow}>
               <button
                 type="button"
                 title={activeThreadId ? '已有会话的工作流不可切换' : '选择工作流模式'}
@@ -189,37 +180,19 @@ export function ComposerCard({
               >
                 <GitBranch className="h-4 w-4 text-[var(--text-primary)]" strokeWidth={1.7} />
                 <span>{workflowLabel}</span>
-                {!activeThreadId && (
+                {canSelectWorkflow && (
                   <ChevronDown className="care-chevron h-3.5 w-3.5 text-[var(--text-primary)] group-data-[state=open]:rotate-180" />
                 )}
               </button>
             </DropdownMenu.Trigger>
             <MenuContent align="start" className="min-w-[260px]">
-              {(workflows.length > 0
-                ? workflows
-                : [
-                    { name: 'single_agent', description: '通用单 Agent Vibe Coding 对话' },
-                    { name: 'plan_and_execute', description: '先交互规划，确认后自动派生执行' }
-                  ]
-              ).map((wf) => (
+              {workflows.map((wf) => (
                 <MenuItem
                   key={wf.name}
-                  icon={
-                    wf.name === 'plan_and_execute' ? (
-                      <Workflow className="h-4 w-4" strokeWidth={1.65} />
-                    ) : (
-                      <Bot className="h-4 w-4" strokeWidth={1.65} />
-                    )
-                  }
-                  label={
-                    wf.name === 'plan_and_execute'
-                      ? 'Plan & Execute'
-                      : wf.name === 'single_agent'
-                        ? 'Single Agent'
-                        : wf.name
-                  }
+                  icon={<Workflow className="h-4 w-4" strokeWidth={1.65} />}
+                  label={wf.name}
                   description={wf.description}
-                  selected={selectedWorkflowId === wf.name}
+                  selected={workflowId === wf.name}
                   onSelect={() => setSelectedWorkflow(wf.name)}
                 />
               ))}
@@ -341,7 +314,7 @@ export function ComposerCard({
             <button
               type="button"
               onClick={() => void handleSend('normal')}
-              disabled={!runtimeReady || submitting || !text.trim()}
+              disabled={!canSubmit || !text.trim()}
               title="发送 (Enter)"
               className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-primary-fg)] transition-all hover:opacity-85 active:scale-95 disabled:bg-[#d7d7d2] disabled:text-white disabled:active:scale-100"
             >

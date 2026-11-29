@@ -78,7 +78,7 @@ interface WorkbenchStoreState {
 
   savedWorkspaces: string[]
   selectedWorkspaceDir: string | null
-  selectedWorkflowId: string
+  selectedWorkflowId: string | null
   selectedProfile: string | null
   selectedThinkingLevel: ThinkingLevel | null
 
@@ -127,7 +127,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 
   savedWorkspaces: loadSavedWorkspaces(),
   selectedWorkspaceDir: loadLastWorkspace(),
-  selectedWorkflowId: 'single_agent',
+  selectedWorkflowId: null,
   selectedProfile: null,
   selectedThinkingLevel: null,
 

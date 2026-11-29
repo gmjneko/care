@@ -89,7 +89,7 @@ services/agent-runtime/
 │   ├── runtime/                           # 【应用服务层，承接 CLI / FastAPI SSE / WS】
 │   │   └── manager.py                     # RunManager / RunSnapshot（后台 Task 托管、断连不中断、多订阅扇出与 after_seq 重放）
 │   └── workflows/                         # 【具体业务工作流集合，纯拓扑定义，彼此互不依赖】
-│       ├── __init__.py                    # BUILTIN_WORKFLOWS 与 create_default_workflow_registry() 显式注册
+│       ├── __init__.py                    # 默认工作流集合与 create_default_workflow_registry()
 │       ├── single_agent.py                # SINGLE_AGENT_WORKFLOW (START -> agent -> END)
 │       └── plan_and_execute.py            # PLAN_AND_EXECUTE_WORKFLOW (planner[交互] -> executor[inherit planner, 交互] -> END)
 └── tests/
@@ -358,12 +358,12 @@ class WorkflowState(AgentChanges):
 
 除 Agent 节点外，`orchestrator/node.py` 同时提供内置人工审批节点工厂 `build_approval_node(node_id, *, message, title=None, content_builder=None)`：进入门控时发射 `NodeStartedEvent(adapter=None)` 并调用 LangGraph `interrupt()` 挂起，将审批请求归一化为强类型 `PendingInterrupt.interaction`（`InteractionRequestEvent(kind="approval", title, message)`）并在 `payload["content"]` 携带待审内容；恢复时严格校验 `{"decision": "approve" | "deny" | "cancel", "feedback": str | None}`（兼容 `InteractionResponse` 并校验 `request_id`），写入 `node_outputs[node_id]` 并发出 `NodeCompletedEvent`；批准时不修改父图 `status` 继续下游，拒绝或取消时写入 `status="aborted"` 配合 `continue_if_running()` 短路终止。
 
-### 6.3 内置工作流与扩展规范（`workflows/` + `orchestrator/registry.py`）
+### 6.3 工作流与扩展规范（`workflows/` + `orchestrator/registry.py`）
 
 工作流层与执行引擎层通过 `WorkflowRegistry` 解耦：
 - 每个工作流独立放在 `src/agent_runtime/workflows/<name>.py`，导出纯无参拓扑构造器 `WorkflowBuilder = () -> StateGraph[WorkflowState]` 与自包含 `WorkflowDefinition(name, description, build)`；
 - 工作流模块只依赖 `orchestrator/` 提供的原语，工作流之间**互不 import**，且不感知 `RunContext` 或具体后端工具名；单个工作流代码长大后可直接升级为同名子包 `<name>/`；
-- 所有内置工作流在 `workflows/__init__.py` 中显式注册到 `create_default_workflow_registry()`，编译后的图在 `WorkflowRunner` 中按名称缓存复用；同一工作流可在运行期通过 `node_overrides` 为不同节点指定不同后端与模型实现多 Agent 异构混编。
+- 默认注册表只注册 `single_agent`；`plan_and_execute` 等工作流定义仍保留，可由应用通过 `WorkflowRegistry.register()` 显式启用。编译后的图在 `WorkflowRunner` 中按名称缓存复用；同一工作流可在运行期通过 `node_overrides` 为不同节点指定不同后端与模型实现多 Agent 异构混编。
 
 ```mermaid
 flowchart LR
