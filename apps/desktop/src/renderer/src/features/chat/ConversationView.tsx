@@ -374,7 +374,7 @@ export function ConversationView(): React.JSX.Element {
   }, [timeline.turns])
 
   // Keep native vertical rubber-band bounce even on short threads while hiding the 1px shim's scrollbar thumb.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const scroller = scrollContainerRef.current
     const content = contentRef.current
     if (!scroller || !content) return

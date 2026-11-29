@@ -91,7 +91,13 @@ body,
   -webkit-app-region: no-drag;
 }
 
-/* Subtle macOS-like scrollbars */
+/* Subtle macOS-like auto-hiding scrollbars (revealed while scrolling, fade out after idle) */
+@property --care-sb-alpha {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -101,16 +107,34 @@ body,
   background: transparent;
 }
 
+[data-scrolling] {
+  --care-sb-alpha: 0;
+  transition: --care-sb-alpha 360ms ease;
+}
+
+/* Prevent outer scroll activity from leaking scrollbar visibility into nested scrollboxes */
+[data-scrolling] * {
+  --care-sb-alpha: 0;
+}
+
+[data-scrolling='true'] {
+  --care-sb-alpha: 0.18;
+  transition: --care-sb-alpha 120ms ease;
+}
+
 ::-webkit-scrollbar-thumb {
-  background: rgba(23, 23, 26, 0.13);
+  background: rgba(23, 23, 26, var(--care-sb-alpha));
   border-radius: 999px;
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(23, 23, 26, 0.24);
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+  background: rgba(23, 23, 26, 0.3);
 }
 
-[data-no-overflow='true']::-webkit-scrollbar-thumb {
+[data-no-overflow='true']::-webkit-scrollbar-thumb,
+[data-no-overflow='true']::-webkit-scrollbar-thumb:hover,
+[data-no-overflow='true']::-webkit-scrollbar-thumb:active {
   background: transparent;
 }
 
