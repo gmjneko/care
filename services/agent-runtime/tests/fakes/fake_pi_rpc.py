@@ -185,6 +185,7 @@ def _handle_standard(
     _emit(
         {
             "type": "message_update",
+            "usage": {"input": 50, "cacheRead": 10, "output": 5, "totalTokens": 65},
             "assistantMessageEvent": {
                 "type": "text_delta",
                 "delta": final_text[:mid],
@@ -195,6 +196,7 @@ def _handle_standard(
     _emit(
         {
             "type": "message_update",
+            "usage": {"input": 50, "cacheRead": 10, "output": 6, "totalTokens": 66},
             "assistantMessageEvent": {
                 "type": "text_delta",
                 "delta": final_text[mid:],

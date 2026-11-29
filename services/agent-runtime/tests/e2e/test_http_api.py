@@ -278,6 +278,10 @@ async def test_start_sse_disconnect_and_reconnect_replay(tmp_path: Path) -> None
     ]
     combined = [*part1, *part2_header]
     manifest = _write_manifest(tmp_path, "http_sse_replay", combined)
+    usage_totals = [
+        ev.payload.usage.total_tokens for ev in combined if ev.payload.type == "usage.updated"
+    ]
+    assert usage_totals == [65, 66]
     assert [ev.seq for ev in combined] == list(range(1, len(combined) + 1))
     assert manifest["events"][0]["payload"]["type"] == "workflow.started"
     assert manifest["events"][-1]["payload"]["type"] == "workflow.completed"

@@ -134,7 +134,7 @@ export function EnvironmentWidget({
     data: GitWorkspaceSummary | null
   }>({ dir: null, data: null })
   const [refreshing, setRefreshing] = useState(false)
-  const eventCount = useSessionStore((s) => s.events.length)
+  const activeRunId = useSessionStore((s) => s.activeRunId)
 
   const fetchSummary = useCallback((dir: string) => {
     let cancelled = false
@@ -157,7 +157,7 @@ export function EnvironmentWidget({
   useEffect(() => {
     if (!workspaceDir) return
     return fetchSummary(workspaceDir)
-  }, [workspaceDir, eventCount, fetchSummary])
+  }, [workspaceDir, activeRunId, fetchSummary])
 
   const summary = workspaceDir && summaryState.dir === workspaceDir ? summaryState.data : null
 

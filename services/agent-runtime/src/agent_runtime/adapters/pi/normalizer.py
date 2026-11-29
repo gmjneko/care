@@ -206,7 +206,7 @@ class PiEventNormalizer:
     def _handle_message_update(self, frame: dict[str, Any]) -> list[AgentEvent]:
         events: list[AgentEvent] = []
         usage = _parse_usage(frame.get("usage"))
-        if usage is not None:
+        if usage is not None and usage != self.latest_usage:
             self.latest_usage = usage
             events.append(UsageUpdatedEvent(usage=usage))
 
