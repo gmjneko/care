@@ -5,7 +5,7 @@ export function McpPage(): React.JSX.Element {
   const adapters = useRuntimeStore((s) => s.adapters)
 
   return (
-    <div className="flex-1 overflow-y-auto px-8 py-7">
+    <div className="flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none px-8 py-7">
       <div className="mx-auto max-w-[820px] space-y-6">
         <div>
           <h1 className="text-heading font-semibold text-[var(--text-primary)]">

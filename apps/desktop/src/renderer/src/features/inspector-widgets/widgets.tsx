@@ -61,7 +61,7 @@ function DiffDetailView({
 
   return (
     <div className="flex h-full flex-col">
-      <div className="max-h-[168px] shrink-0 overflow-y-auto border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 p-2">
+      <div className="max-h-[168px] shrink-0 overflow-x-hidden overflow-y-auto overscroll-x-none border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 p-2">
         <div className="space-y-0.5">
           {summary.files.map((file) => (
             <button

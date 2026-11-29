@@ -5,7 +5,7 @@ export function SkillsPage(): React.JSX.Element {
   const selectedWorkspaceDir = useWorkbenchStore((s) => s.selectedWorkspaceDir)
 
   return (
-    <div className="flex-1 overflow-y-auto px-8 py-7">
+    <div className="flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none px-8 py-7">
       <div className="mx-auto max-w-[820px] space-y-6">
         <div>
           <h1 className="text-heading font-semibold text-[var(--text-primary)]">Skill 管理</h1>

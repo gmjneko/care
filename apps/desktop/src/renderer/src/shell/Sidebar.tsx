@@ -252,7 +252,7 @@ export function Sidebar({ width }: { width: number }): React.JSX.Element {
       </div>
 
       {/* Scrollable Projects & Recent sessions list */}
-      <div className="flex-1 overflow-y-auto px-2.5 pb-3">
+      <div className="flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none px-2.5 pb-3">
         {hostTab === 'cloud' ? (
           <div className="care-fade-up mx-1 rounded-xl border border-dashed border-[var(--border-card)] bg-[var(--bg-surface)]/70 p-4 text-center">
             <Cloud className="mx-auto h-5 w-5 text-[var(--text-muted)]" strokeWidth={1.6} />

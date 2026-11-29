@@ -71,6 +71,7 @@ body,
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior-x: none;
   background-color: var(--bg-sidebar);
   color: var(--text-primary);
   font-family:
@@ -107,6 +108,10 @@ body,
 
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(23, 23, 26, 0.24);
+}
+
+[data-no-overflow='true']::-webkit-scrollbar-thumb {
+  background: transparent;
 }
 
 /* Subtle welcome entrance & restrained headline sheen */

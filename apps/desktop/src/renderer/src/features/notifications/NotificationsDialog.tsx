@@ -25,7 +25,7 @@ export function NotificationsDialog(): React.JSX.Element {
               <X className="h-4 w-4" />
             </Dialog.Close>
           </div>
-          <div className="max-h-[60vh] overflow-y-auto p-3">
+          <div className="max-h-[60vh] overflow-x-hidden overflow-y-auto overscroll-x-none p-3">
             {pending.length === 0 ? (
               <div className="py-10 text-center text-ui text-[var(--text-muted)]">
                 暂无等待审批、确认或恢复的任务
