@@ -19,6 +19,7 @@ import {
 import { useSessionStore } from '@renderer/stores/session-store'
 import { cn } from '@renderer/ui/cn'
 import { MarkdownRenderer } from '@renderer/ui/markdown/MarkdownRenderer'
+import { ScrollArea } from '@renderer/ui/ScrollArea'
 import { ComposerCard } from './ComposerCard'
 import { InteractionBanner } from './InteractionBanner'
 import { ActivityCluster, type ActivityStep } from './ToolGroupSummary'
@@ -351,7 +352,6 @@ export function ConversationView(): React.JSX.Element {
   const error = useSessionStore((s) => s.error)
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
-  const contentRef = useRef<HTMLDivElement | null>(null)
   const positionedThreadRef = useRef<string | null>(null)
   const timeline = useMemo(() => projectEventsToTimeline(events), [events])
 
@@ -372,27 +372,6 @@ export function ConversationView(): React.JSX.Element {
     }
     return null
   }, [timeline.turns])
-
-  // Keep native vertical rubber-band bounce even on short threads while hiding the 1px shim's scrollbar thumb.
-  useLayoutEffect(() => {
-    const scroller = scrollContainerRef.current
-    const content = contentRef.current
-    if (!scroller || !content) return
-
-    const syncOverflowAttr = (): void => {
-      if (content.offsetHeight > scroller.clientHeight) {
-        delete scroller.dataset.noOverflow
-      } else {
-        scroller.dataset.noOverflow = 'true'
-      }
-    }
-
-    syncOverflowAttr()
-    const observer = new ResizeObserver(syncOverflowAttr)
-    observer.observe(scroller)
-    observer.observe(content)
-    return () => observer.disconnect()
-  }, [])
 
   // Instant bottom-snap before paint on thread switch; smooth follow only for live updates near bottom.
   useLayoutEffect(() => {
@@ -416,37 +395,34 @@ export function ConversationView(): React.JSX.Element {
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Scrollable conversation stream (symmetric scrollbar gutters keep 0px alignment with composer) */}
-      <div
+      <ScrollArea
         ref={scrollContainerRef}
-        className="flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none px-6 [scrollbar-gutter:stable_both-edges]"
+        className="flex-1 px-6 [scrollbar-gutter:stable_both-edges]"
+        contentClassName="mx-auto max-w-[760px] space-y-8 py-6"
       >
-        <div className="mx-auto min-h-[calc(100%+1px)] max-w-[760px]">
-          <div ref={contentRef} className="space-y-8 py-6">
-            {loadingSession ? (
-              <div className="flex items-center justify-center gap-2 py-16 text-ui text-[var(--text-muted)]">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>正在加载历史会话...</span>
-              </div>
-            ) : (
-              timeline.turns.map((turn) => (
-                <TurnItem
-                  key={turn.id}
-                  turn={turn}
-                  canEditUserMessage={turn.id === lastUserTurnId && !isRunning}
-                />
-              ))
-            )}
-
-            {error && (
-              <div className="rounded-xl border border-[#f2c6c6] bg-[#fff5f5] px-3.5 py-2.5 text-ui text-[var(--status-danger)]">
-                {error}
-              </div>
-            )}
-
-            <div className="h-4" />
+        {loadingSession ? (
+          <div className="flex items-center justify-center gap-2 py-16 text-ui text-[var(--text-muted)]">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            <span>正在加载历史会话...</span>
           </div>
-        </div>
-      </div>
+        ) : (
+          timeline.turns.map((turn) => (
+            <TurnItem
+              key={turn.id}
+              turn={turn}
+              canEditUserMessage={turn.id === lastUserTurnId && !isRunning}
+            />
+          ))
+        )}
+
+        {error && (
+          <div className="rounded-xl border border-[#f2c6c6] bg-[#fff5f5] px-3.5 py-2.5 text-ui text-[var(--status-danger)]">
+            {error}
+          </div>
+        )}
+
+        <div className="h-4" />
+      </ScrollArea>
 
       {/* Floating bottom composer / unified HITL interaction dock */}
       <div className="shrink-0 px-[30px] pb-3 pt-1">

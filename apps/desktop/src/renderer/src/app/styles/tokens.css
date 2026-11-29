@@ -91,6 +91,12 @@ body,
   -webkit-app-region: no-drag;
 }
 
+/* Vertical-only scroll containers never rubber-band horizontally */
+.overflow-y-auto:not(.overflow-x-auto):not(.overflow-x-scroll) {
+  overflow-x: hidden;
+  overscroll-behavior-x: none;
+}
+
 /* Subtle macOS-like auto-hiding scrollbars (revealed while scrolling, fade out after idle) */
 @property --care-sb-alpha {
   syntax: '<number>';

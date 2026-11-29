@@ -19,6 +19,7 @@ import { useRuntimeStore } from '@renderer/stores/runtime-store'
 import { useSessionStore } from '@renderer/stores/session-store'
 import { useWorkbenchStore } from '@renderer/stores/workbench-store'
 import { cn } from '@renderer/ui/cn'
+import { ScrollArea } from '@renderer/ui/ScrollArea'
 import type { WorkbenchContext } from './contracts'
 import { getVisiblePages } from './registries'
 
@@ -252,7 +253,7 @@ export function Sidebar({ width }: { width: number }): React.JSX.Element {
       </div>
 
       {/* Scrollable Projects & Recent sessions list */}
-      <div className="flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none px-2.5 pb-3">
+      <ScrollArea className="flex-1 px-2.5 pb-3">
         {hostTab === 'cloud' ? (
           <div className="care-fade-up mx-1 rounded-xl border border-dashed border-[var(--border-card)] bg-[var(--bg-surface)]/70 p-4 text-center">
             <Cloud className="mx-auto h-5 w-5 text-[var(--text-muted)]" strokeWidth={1.6} />
@@ -365,7 +366,7 @@ export function Sidebar({ width }: { width: number }): React.JSX.Element {
             )}
           </>
         )}
-      </div>
+      </ScrollArea>
 
       {/* Bottom footer: User/Settings on left + Bell notification icon on right */}
       <div className="flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] px-3 py-2.5">

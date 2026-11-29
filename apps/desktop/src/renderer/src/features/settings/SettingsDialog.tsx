@@ -208,10 +208,7 @@ function SettingsDialogBody({
         </Dialog.Close>
       </div>
 
-      <div
-        key={tab}
-        className="care-section-blur flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none px-5 py-4"
-      >
+      <div key={tab} className="care-section-blur flex-1 overflow-y-auto px-5 py-4">
         {tab === 'models' ? (
           <div className="space-y-4">
             <div className="flex items-center justify-between">

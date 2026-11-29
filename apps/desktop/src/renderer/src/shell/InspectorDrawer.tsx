@@ -9,6 +9,7 @@ import {
   useWorkbenchStore
 } from '@renderer/stores/workbench-store'
 import { cn } from '@renderer/ui/cn'
+import { ScrollArea } from '@renderer/ui/ScrollArea'
 import type { WorkbenchContext } from './contracts'
 import { getVisibleInspectorWidgets } from './registries'
 import { ResizeHandle } from './ResizeHandle'
@@ -55,7 +56,10 @@ export function InspectorDrawer(): React.JSX.Element | null {
   const isPanel = inspectorMode === 'panel'
 
   const renderWidgetStack = (): React.JSX.Element => (
-    <div className="flex-1 divide-y divide-[var(--border-hairline)] overflow-x-hidden overflow-y-auto overscroll-x-none px-3.5 py-2">
+    <ScrollArea
+      className="flex-1 px-3.5 py-2"
+      contentClassName="divide-y divide-[var(--border-hairline)]"
+    >
       {widgets.map((widget) => {
         const isOpen = openSections[widget.id] ?? widget.defaultOpen ?? true
         const badge = widget.headerBadge?.({
@@ -101,7 +105,7 @@ export function InspectorDrawer(): React.JSX.Element | null {
           </Collapsible.Root>
         )
       })}
-    </div>
+    </ScrollArea>
   )
 
   return (
@@ -197,9 +201,7 @@ export function InspectorDrawer(): React.JSX.Element | null {
               className="care-section-blur flex min-h-0 flex-1 flex-col overflow-hidden"
             >
               {inspectorDetail ? (
-                <div className="flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none">
-                  {inspectorDetail.render()}
-                </div>
+                <div className="flex-1 overflow-y-auto">{inspectorDetail.render()}</div>
               ) : (
                 <div className="flex flex-1 flex-col items-center justify-center px-8 text-center">
                   <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl border border-[var(--border-card)] bg-[var(--bg-subtle)]/70 text-[var(--text-muted)]">
