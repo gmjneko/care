@@ -29,7 +29,7 @@
 | :--- | :--- | :--- |
 | **Spring Boot 启动装配根 / `app.py`** | `app/` + `shell/`（工作台壳层） | 只负责布局骨架、主题、插槽渲染与依赖装配，**零具体业务代码**。 |
 | **Java SPI / `WorkflowRegistry` / `AdapterRegistry`** | **声明式贡献注册表**（`PageRegistry`、`InspectorWidgetRegistry`、`TimelineBlockRegistry`） | 左侧每一个功能页、右侧每一个抽屉卡片、对话中每一类特殊工具卡片都可独立解耦开发、按声明注册，**新增页面或右侧小卡片无需改动 Shell 代码**。 |
-| **CQRS / Event Sourcing 投影** | `projectEventsToTimeline(events)` 纯函数 | 历史回放（`GET /threads/{id}/events`）与实时 SSE（`GET /runs/{id}/events`）走**同一套确定性状态归约**，彻底消除“实时流显示一套、重启后历史显示另一套”的分裂。 |
+| **CQRS / Event Sourcing 投影** | `projectEventsToTimeline(events)` 纯函数 | 历史回放（`GET /sessions/{id}/events`）与实时 SSE（`GET /sessions/{id}/stream`）走**同一套确定性状态归约**，彻底消除“实时流显示一套、重启后历史显示另一套”的分裂。 |
 | **Control Plane / Execution Plane 隔离** | `Main`（系统/Sidecar） ↔ `Preload`（白名单 IPC） ↔ `Renderer`（沙箱 UI） | Renderer 严禁直接触碰 Node/FS/子进程；所有本地 AI 调用走统一 `RuntimeClient`，未来平滑切换至云端 Java 控制面。 |
 
 ### 1.3 极简设计门禁自检（Minimal Design Gate）
@@ -125,15 +125,14 @@
 
 | UI 元素 / 用户动作 | 底层接口 / 事件映射 | 说明 |
 | :--- | :--- | :--- |
-| 左侧栏加载项目与会话树 | `GET /threads` | 按 `workspace_dir` 聚合为 `项目` 分组树，同时按 `updated_at` 渲染 `最近`；在线线程自动显示图 2 的旋转进度环（`status === 'running'`），异常中断显示恢复标识（`status === 'crashed'`）。 |
-| 点开任意历史会话 | `GET /workflows/{wf}/threads/{tid}` + `GET /threads/{tid}/events`（若有 `active_run_id` 则续接 `GET /runs/{active_run_id}/events`） | 历史回放与实时 SSE 走同一套 `projectEventsToTimeline()` 渲染，按 `(run_id, seq)` 去重。 |
-| 空态页 / 空闲态发送任务 | `POST /runs`（新线程或已完结线程续聊） | 携带 `workflow_id`、`prompt`、`workspace_dir`、`profile`、`thinking_level`、`interaction_mode: "wait"`；返回 `RunSnapshot` 后立即挂载 SSE 流。 |
-| 运行中按 `Enter` | `POST /runs/{run_id}/follow-up` | 队列追加指令（图 2：`Enter 排队`）。 |
-| 运行中按 `⌘/Ctrl+Enter` | `POST /runs/{run_id}/steer` | 实时插话纠偏（图 2：`⌘/Ctrl+Enter 插话`）。 |
-| 运行中点黑色方块按钮 `■` | `POST /runs/{run_id}/abort`（二级菜单提供 `POST /runs/{run_id}/suspend`） | 立即中止当前 Turn，或选择挂起保留现场。 |
-| `plan_and_execute` 的 `planner` 停在 `awaiting_input` | `POST /workflows/{wf}/threads/{tid}/resume`（继续打磨传 `{prompt}`；确认执行传 `{complete: true}`） | 在对话底部内联展示阶段放行条；放弃则调用 `POST /workflows/{wf}/threads/{tid}/discard`。 |
-| 阻塞型审批/提问卡（`interaction.request`） | 热交互调 `POST /runs/{run_id}/interactions`；冷挂起恢复调 `POST /workflows/{wf}/threads/{tid}/resume`（带 `interaction_response`） | 卡片渲染完全由 `InteractionRequestEvent` 驱动，热/冷态由 `ThreadState.active_run_id` 自动分流。 |
-| 输入框模型选择器 & 设置弹窗 | `GET /settings`、`PUT /settings`、`GET /workflows`、`GET /adapters` | 设置页修改模型 Profile 时遵循 `api_key` 三态协议（未改动省略保留、输入新值轮换、点清除传 `null`），前端永远不接触明文已存密钥。 |
+| 左侧栏加载项目与会话树 | `GET /sessions` | 按 `workspace_dir` 聚合为 `项目` 分组树，同时按 `updated_at` 渲染 `最近`；活跃会话显示进度状态（`status === 'running' \| 'waiting_interaction'`）。 |
+| 点开任意历史会话 | `GET /sessions/{id}` + `GET /sessions/{id}/events`（若仍活跃则续接 `GET /sessions/{id}/stream?after_seq=...`） | 历史回放与实时 SSE 走同一套 `projectEventsToTimeline()` 渲染，按会话单调 `seq` 去重排序。 |
+| 空态页 / 空闲态发送任务 | `POST /sessions/{id}/prompt`（新会话或已有会话续聊） | 携带 `prompt`、`workspace_dir`、`profile`、`thinking_level`、`approval_enabled`、`interaction_mode: "wait"`；返回 `202` 后立即挂载 `GET /sessions/{id}/stream`。 |
+| 运行中按 `Enter` | `POST /sessions/{id}/follow-up` | 队列追加指令（`Enter 排队`）。 |
+| 运行中按 `⌘/Ctrl+Enter` | `POST /sessions/{id}/steer` | 实时插话纠偏（`⌘/Ctrl+Enter 插话`）。 |
+| 运行中点黑色方块按钮 `■` | `POST /sessions/{id}/abort` | 立即中止当前 Turn。 |
+| 阻塞型审批/提问卡（`interaction.request`） | `POST /sessions/{id}/interactions` | 卡片渲染完全由 `InteractionRequestEvent` 驱动，按 `request_id` 唤醒后端内存 Promise。 |
+| 输入框模型选择器 & 设置弹窗 | `GET /settings`、`PUT /settings`、`GET /skills` | 设置页修改模型 Profile 时遵循 `api_key` 三态协议（未改动省略保留、输入新值轮换、点清除传 `null`），前端永远不接触明文已存密钥。 |
 
 ### 3.3 视觉 Design Tokens（颜色 + 六级字号体系）
 
@@ -466,10 +465,10 @@ export interface CareDesktopBridge {
 
 ```mermaid
 flowchart LR
-    Hist["GET /threads/{tid}/events<br/>（持久化非瞬时 RuntimeEvent[]）"] --> Merge["按 (run_id, seq) 有序合并去重"]
-    Live["GET /runs/{active_run_id}/events<br/>（SSE 实时流：含 delta 瞬时帧）"] --> Merge
+    Hist["GET /sessions/{id}/events<br/>（持久化非瞬时 RuntimeEvent[]）"] --> Merge["按会话单调 seq 有序合并去重"]
+    Live["GET /sessions/{id}/stream<br/>（SSE 实时流：含 delta 瞬时帧）"] --> Merge
     Merge --> Proj["纯函数 projectEventsToTimeline()"]
-    Proj --> View["TimelineTurn[]<br/>• 用户消息气泡<br/>• Thinking 折叠段与耗时<br/>• ToolGroup 聚合计数（操作/读文件/命令）<br/>• Assistant Markdown 正文<br/>• PendingInteraction / NodeGate 内联卡<br/>• TokenUsage 汇总"]
+    Proj --> View["ProjectedTurn[]<br/>• 用户消息气泡<br/>• Thinking 折叠段与耗时<br/>• ToolGroup 聚合计数（操作/读文件/命令）<br/>• Assistant Markdown 正文<br/>• PendingInteraction 内联审批卡<br/>• TokenUsage 汇总"]
 ```
 
 - **图 2 聚合工具行推导规则**（纯确定性分类，无后端额外字段）：

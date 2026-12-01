@@ -15,17 +15,18 @@ export type {
   ModelEndpointInput,
   ModelProfileInput,
   ModelProfileView,
+  PromptAcceptedResponse,
+  PromptSessionRequest,
   RespondInteractionRequest,
-  RunSnapshot,
-  RunStatus,
   RuntimeEvent,
   RuntimeEventPayload,
   RuntimeMode,
   SessionStatus,
   SessionSummary,
   SkillInfo,
-  StartRunRequest,
   ThinkingLevel,
   TokenUsage,
-  ToolPolicy
+  ToolPolicy,
+  TurnCompletedEvent,
+  TurnStartedEvent
 } from '@care/protocol'

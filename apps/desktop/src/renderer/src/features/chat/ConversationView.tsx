@@ -270,7 +270,7 @@ const TurnItem = memo(function TurnItem({
 export function ConversationView(): React.JSX.Element {
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const events = useSessionStore((s) => s.events)
-  const activeRunId = useSessionStore((s) => s.activeRunId)
+  const isStreaming = useSessionStore((s) => s.isStreaming)
   const loadingSession = useSessionStore((s) => s.loadingSession)
   const error = useSessionStore((s) => s.error)
 
@@ -278,7 +278,7 @@ export function ConversationView(): React.JSX.Element {
   const positionedSessionRef = useRef<string | null>(null)
   const timeline = useMemo(() => projectEventsToTimeline(events), [events])
 
-  const isRunning = Boolean(activeRunId) || timeline.isRunning
+  const isRunning = isStreaming || timeline.isRunning
 
   const lastUserTurnId = useMemo(() => {
     for (let i = timeline.turns.length - 1; i >= 0; i--) {

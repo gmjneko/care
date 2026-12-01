@@ -4,15 +4,15 @@ import { cors } from 'hono/cors'
 import { streamSSE } from 'hono/streaming'
 import {
     MessageControlRequestSchema,
+    PromptSessionRequestSchema,
     RespondInteractionRequestSchema,
-    StartRunRequestSchema,
     type HealthResponse
 } from '@care/protocol'
 import { ZodError } from 'zod'
 import type { ServerConfig } from './config.ts'
 import { InvalidInputError, RuntimeAppError, UnauthorizedError } from './errors.ts'
 import { redactSensitiveText } from './redaction.ts'
-import type { RunService } from './runtime/run-service.ts'
+import type { SessionService } from './runtime/session-service.ts'
 import {
     loadLocalSettings,
     mergeSettingsUpdate,
@@ -23,7 +23,7 @@ import { discoverLocalSkills } from './skills.ts'
 
 export interface CreateRuntimeAppOptions {
     config: ServerConfig
-    runService: RunService
+    sessionService: SessionService
 }
 
 function safeTokenEquals(actual: string, expected: string): boolean {
@@ -55,7 +55,7 @@ async function readJsonBody(c: { req: { json: () => Promise<unknown> } }): Promi
     }
 }
 
-export function createRuntimeApp({ config, runService }: CreateRuntimeAppOptions): Hono {
+export function createRuntimeApp({ config, sessionService }: CreateRuntimeAppOptions): Hono {
     const app = new Hono()
 
     app.use(
@@ -140,43 +140,28 @@ export function createRuntimeApp({ config, runService }: CreateRuntimeAppOptions
             }
             limit = parsed
         }
-        return c.json(runService.listSessions({ workspaceDir, limit }))
+        return c.json(sessionService.list({ workspaceDir, limit }))
     })
 
     app.get('/sessions/:sessionId', (c) => {
-        return c.json(runService.getSession(c.req.param('sessionId')))
+        return c.json(sessionService.get(c.req.param('sessionId')))
     })
 
     app.delete('/sessions/:sessionId', async (c) => {
-        await runService.deleteSession(c.req.param('sessionId'))
+        await sessionService.delete(c.req.param('sessionId'))
         return c.body(null, 204)
     })
 
     app.get('/sessions/:sessionId/events', (c) => {
-        return c.json(runService.getSessionEvents(c.req.param('sessionId')))
+        const afterSeq = resolveAfterSeq(c.req.query('after_seq'), undefined)
+        return c.json(sessionService.getEvents(c.req.param('sessionId'), afterSeq))
     })
 
-    // --- Runs ---
-    app.post('/runs', async (c) => {
-        const raw = await readJsonBody(c)
-        const parsed = StartRunRequestSchema.parse(raw)
-        const snapshot = await runService.start(parsed)
-        return c.json(snapshot, 201)
-    })
-
-    app.get('/runs', (c) => {
-        return c.json(runService.listRuns())
-    })
-
-    app.get('/runs/:runId', (c) => {
-        return c.json(runService.getRun(c.req.param('runId')))
-    })
-
-    app.get('/runs/:runId/events', (c) => {
-        const runId = c.req.param('runId')
+    app.get('/sessions/:sessionId/stream', (c) => {
+        const sessionId = c.req.param('sessionId')
         const afterSeq = resolveAfterSeq(c.req.query('after_seq'), c.req.header('Last-Event-ID'))
         const controller = new AbortController()
-        const stream = runService.subscribe(runId, afterSeq, controller.signal)
+        const stream = sessionService.subscribe(sessionId, afterSeq, controller.signal)
 
         return streamSSE(c, async (sse) => {
             sse.onAbort(() => controller.abort())
@@ -201,26 +186,33 @@ export function createRuntimeApp({ config, runService }: CreateRuntimeAppOptions
         })
     })
 
-    app.post('/runs/:runId/steer', async (c) => {
+    app.post('/sessions/:sessionId/prompt', async (c) => {
+        const raw = await readJsonBody(c)
+        const parsed = PromptSessionRequestSchema.parse(raw)
+        const accepted = await sessionService.prompt(c.req.param('sessionId'), parsed)
+        return c.json(accepted, 202)
+    })
+
+    app.post('/sessions/:sessionId/steer', async (c) => {
         const body = MessageControlRequestSchema.parse(await readJsonBody(c))
-        await runService.steer(c.req.param('runId'), body.message)
+        await sessionService.steer(c.req.param('sessionId'), body.message)
         return c.body(null, 204)
     })
 
-    app.post('/runs/:runId/follow-up', async (c) => {
+    app.post('/sessions/:sessionId/follow-up', async (c) => {
         const body = MessageControlRequestSchema.parse(await readJsonBody(c))
-        await runService.followUp(c.req.param('runId'), body.message)
+        await sessionService.followUp(c.req.param('sessionId'), body.message)
         return c.body(null, 204)
     })
 
-    app.post('/runs/:runId/abort', async (c) => {
-        await runService.abort(c.req.param('runId'))
+    app.post('/sessions/:sessionId/abort', async (c) => {
+        await sessionService.abort(c.req.param('sessionId'))
         return c.body(null, 204)
     })
 
-    app.post('/runs/:runId/interactions', async (c) => {
+    app.post('/sessions/:sessionId/interactions', async (c) => {
         const body = RespondInteractionRequestSchema.parse(await readJsonBody(c))
-        runService.respondInteraction(c.req.param('runId'), body.response)
+        sessionService.respondInteraction(c.req.param('sessionId'), body.response)
         return c.body(null, 204)
     })
 

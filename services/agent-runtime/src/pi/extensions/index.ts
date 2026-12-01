@@ -3,10 +3,10 @@ import type { PiUiBridge } from '../ui-bridge.ts'
 import { createApprovalGateExtension } from './approval-gate.ts'
 
 /**
- * Per-run dynamic flags readable by built-in extensions on hot-cached Pi sessions
+ * Per-turn dynamic flags readable by built-in extensions on hot-cached Pi sessions
  * without rebuilding the underlying `AgentSession`.
  */
-export interface CareRunFlags {
+export interface CareTurnFlags {
     approvalEnabled: boolean
 }
 
@@ -17,7 +17,7 @@ export interface CareExtensionContext {
     sessionId: string
     workspaceDir: string
     uiBridge: PiUiBridge
-    getRunFlags: () => Readonly<CareRunFlags>
+    getTurnFlags: () => Readonly<CareTurnFlags>
 }
 
 export type CareExtensionFactory = (ctx: CareExtensionContext) => ExtensionFactory

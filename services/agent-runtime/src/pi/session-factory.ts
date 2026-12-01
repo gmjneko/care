@@ -14,14 +14,14 @@ import {
 import type { ModelEndpointInput, ThinkingLevel, ToolPolicy } from '@care/protocol'
 import { InvalidInputError } from '../errors.ts'
 import { globalSkillsDirPath } from '../paths.ts'
-import { assembleBuiltinExtensions, type CareRunFlags } from './extensions/index.ts'
+import { assembleBuiltinExtensions, type CareTurnFlags } from './extensions/index.ts'
 import { PiUiBridge } from './ui-bridge.ts'
 
 export interface ManagedPiSession {
     session: AgentSession
     uiBridge: PiUiBridge
     historyRef: string
-    setRunFlags: (patch: Partial<CareRunFlags>) => void
+    setTurnFlags: (patch: Partial<CareTurnFlags>) => void
     setExtensionErrorHandler: (handler: ((message: string) => void) | null) => void
     dispose: () => void
 }
@@ -35,7 +35,7 @@ export interface CreateManagedPiSessionOptions {
     endpoint: ModelEndpointInput | null
     thinkingLevel: ThinkingLevel | null
     toolPolicy: ToolPolicy
-    runFlags: CareRunFlags
+    turnFlags: CareTurnFlags
     skills: readonly string[]
     extensions: readonly string[]
     builtinExtensionFactories?: readonly ExtensionFactory[]
@@ -161,7 +161,7 @@ export async function createManagedPiSession(
     )
 
     const uiBridge = new PiUiBridge()
-    let runFlags: CareRunFlags = { ...options.runFlags }
+    let turnFlags: CareTurnFlags = { ...options.turnFlags }
     let extensionErrorHandler: ((message: string) => void) | null = null
 
     const extensionFactories = assembleBuiltinExtensions(
@@ -169,7 +169,7 @@ export async function createManagedPiSession(
             sessionId: options.sessionId,
             workspaceDir: options.workspaceDir,
             uiBridge,
-            getRunFlags: () => runFlags
+            getTurnFlags: () => turnFlags
         },
         options.builtinExtensionFactories
     )
@@ -233,15 +233,15 @@ export async function createManagedPiSession(
         session,
         uiBridge,
         historyRef: options.historyRef,
-        setRunFlags: (patch) => {
-            runFlags = { ...runFlags, ...patch }
+        setTurnFlags: (patch) => {
+            turnFlags = { ...turnFlags, ...patch }
         },
         setExtensionErrorHandler: (handler) => {
             extensionErrorHandler = handler
         },
         dispose: () => {
             extensionErrorHandler = null
-            uiBridge.detachRun()
+            uiBridge.detachTurn()
             session.dispose()
         }
     }

@@ -128,7 +128,7 @@ export function EnvironmentWidget({
     data: GitWorkspaceSummary | null
   }>({ dir: null, data: null })
   const [refreshing, setRefreshing] = useState(false)
-  const activeRunId = useSessionStore((s) => s.activeRunId)
+  const isStreaming = useSessionStore((s) => s.isStreaming)
 
   const fetchSummary = useCallback((dir: string) => {
     let cancelled = false
@@ -151,7 +151,7 @@ export function EnvironmentWidget({
   useEffect(() => {
     if (!workspaceDir) return
     return fetchSummary(workspaceDir)
-  }, [workspaceDir, activeRunId, fetchSummary])
+  }, [workspaceDir, isStreaming, fetchSummary])
 
   const summary = workspaceDir && summaryState.dir === workspaceDir ? summaryState.data : null
 

@@ -8,7 +8,7 @@ import type { PiSessionHistoryStore } from './types.ts'
  * `<CARE_HOME>/sessions/`.
  *
  * Implements `PiSessionHistoryStore` so cloud deployments can later swap in a Strategy B
- * implementation backed by SQLite / PostgreSQL / OSS without changing RunService or PiSessionFactory.
+ * implementation backed by SQLite / PostgreSQL / OSS without changing SessionService or PiSessionFactory.
  */
 export class FileSessionHistoryStore implements PiSessionHistoryStore {
     private readonly sessionsDir: string

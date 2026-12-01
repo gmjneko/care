@@ -11,8 +11,8 @@ function makeEvent(
   return {
     seq,
     timestamp: `2026-12-01T07:00:${String(seq).padStart(2, '0')}.000Z`,
-    run_id: overrides?.run_id ?? 'run-1',
     session_id: overrides?.session_id ?? 'sess-1',
+    turn_id: overrides?.turn_id ?? 'turn-1',
     is_ephemeral:
       payload.type === 'text.delta' ||
       payload.type === 'thinking.delta' ||
@@ -22,11 +22,11 @@ function makeEvent(
 }
 
 describe('event-projection & ContributionRegistry', () => {
-  it('deduplicates merged history + live SSE events by (run_id, seq)', () => {
-    const e1 = makeEvent(1, { type: 'run.started', prompt: 'Hello' })
+  it('deduplicates and orders merged history + live SSE events by session seq', () => {
+    const e1 = makeEvent(1, { type: 'turn.started', prompt: 'Hello' })
     const e2 = makeEvent(2, { type: 'text.delta', delta: 'Hi', content_index: 0 })
     const e3 = makeEvent(3, {
-      type: 'run.completed',
+      type: 'turn.completed',
       status: 'completed',
       final_text: 'Hi',
       usage: null,
@@ -38,7 +38,7 @@ describe('event-projection & ContributionRegistry', () => {
 
   it('preserves chronological interleaving of thinking, narration, tool groups, and final reply (live & replay)', () => {
     const fullEvents: RuntimeEvent[] = [
-      makeEvent(1, { type: 'run.started', prompt: 'Check git status' }),
+      makeEvent(1, { type: 'turn.started', prompt: 'Check git status' }),
       makeEvent(2, { type: 'thinking.delta', delta: 'Inspecting repo...', content_index: 0 }),
       makeEvent(3, { type: 'text.delta', delta: '我先看一下 Git 状态。', content_index: 0 }),
       makeEvent(4, {
@@ -117,7 +117,7 @@ describe('event-projection & ContributionRegistry', () => {
         usage: { input_tokens: 100, output_tokens: 40, cached_input_tokens: 20, total_tokens: 140 }
       }),
       makeEvent(15, {
-        type: 'run.completed',
+        type: 'turn.completed',
         status: 'completed',
         final_text: '全部检查完成。',
         usage: { input_tokens: 100, output_tokens: 40, cached_input_tokens: 20, total_tokens: 140 },
@@ -165,7 +165,7 @@ describe('event-projection & ContributionRegistry', () => {
     })
 
     const waiting = projectEventsToTimeline([
-      makeEvent(1, { type: 'run.started', prompt: 'Clean tmp' }),
+      makeEvent(1, { type: 'turn.started', prompt: 'Clean tmp' }),
       reqEvent
     ])
     expect(waiting.isRunning).toBe(true)
@@ -173,7 +173,7 @@ describe('event-projection & ContributionRegistry', () => {
     expect(waiting.liveInteractions[0].request_id).toBe('req-1')
 
     const resolved = projectEventsToTimeline([
-      makeEvent(1, { type: 'run.started', prompt: 'Clean tmp' }),
+      makeEvent(1, { type: 'turn.started', prompt: 'Clean tmp' }),
       reqEvent,
       makeEvent(3, {
         type: 'interaction.resolved',

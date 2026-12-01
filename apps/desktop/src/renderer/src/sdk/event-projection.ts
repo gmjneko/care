@@ -52,7 +52,7 @@ export type ProjectedTurnItem =
 
 export interface ProjectedTurn {
   id: string
-  runId: string
+  turnId: string
   userText: string | null
   items: ProjectedTurnItem[]
   status: 'running' | 'completed' | 'failed' | 'aborted'
@@ -104,21 +104,26 @@ export function mergeCanonicalEvents(
   base: readonly RuntimeEvent[],
   incoming: readonly RuntimeEvent[]
 ): RuntimeEvent[] {
-  const seen = new Set<string>()
+  const seen = new Set<number>()
   const merged: RuntimeEvent[] = []
-  for (const ev of base) {
-    const key = `${ev.run_id}:${ev.seq}`
-    if (!seen.has(key)) {
-      seen.add(key)
-      merged.push(ev)
+  let needsSort = false
+  let prevSeq = 0
+
+  const append = (ev: RuntimeEvent): void => {
+    if (seen.has(ev.seq)) return
+    seen.add(ev.seq)
+    if (ev.seq < prevSeq) {
+      needsSort = true
     }
+    prevSeq = ev.seq
+    merged.push(ev)
   }
-  for (const ev of incoming) {
-    const key = `${ev.run_id}:${ev.seq}`
-    if (!seen.has(key)) {
-      seen.add(key)
-      merged.push(ev)
-    }
+
+  for (const ev of base) append(ev)
+  for (const ev of incoming) append(ev)
+
+  if (needsSort) {
+    merged.sort((a, b) => a.seq - b.seq)
   }
   return merged
 }
@@ -130,7 +135,7 @@ export function mergeCanonicalEvents(
  */
 export function projectEventsToTimeline(events: readonly RuntimeEvent[]): ProjectedTimeline {
   const turns: ProjectedTurn[] = []
-  const turnByRun = new Map<string, ProjectedTurn>()
+  const turnById = new Map<string, ProjectedTurn>()
   const toolIndex = new Map<string, ProjectedToolCall>()
   const openSteps = new Map<string, OpenAssistantStep>()
   const pendingInteractions = new Map<string, InteractionRequestEvent>()
@@ -142,7 +147,7 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
     eventTs: string,
     initialUserText: string | null = null
   ): ProjectedTurn => {
-    const existing = turnByRun.get(ev.run_id)
+    const existing = turnById.get(ev.turn_id)
     if (existing) {
       if (initialUserText && !existing.userText) {
         existing.userText = initialUserText
@@ -150,8 +155,8 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
       return existing
     }
     const created: ProjectedTurn = {
-      id: ev.run_id,
-      runId: ev.run_id,
+      id: ev.turn_id,
+      turnId: ev.turn_id,
       userText: initialUserText,
       items: [],
       status: 'running',
@@ -162,22 +167,22 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
       failure: null,
       runtimeError: null
     }
-    turnByRun.set(ev.run_id, created)
+    turnById.set(ev.turn_id, created)
     turns.push(created)
     return created
   }
 
-  const getOrCreateStep = (runId: string): OpenAssistantStep => {
-    let step = openSteps.get(runId)
+  const getOrCreateStep = (turnId: string): OpenAssistantStep => {
+    let step = openSteps.get(turnId)
     if (!step) {
       step = { thinkingItem: null, thinkingStartedAtMs: null, textItem: null }
-      openSteps.set(runId, step)
+      openSteps.set(turnId, step)
     }
     return step
   }
 
-  const closeOpenStep = (runId: string, eventTs: string): void => {
-    const step = openSteps.get(runId)
+  const closeOpenStep = (turnId: string, eventTs: string): void => {
+    const step = openSteps.get(turnId)
     if (!step) return
     if (step.thinkingItem && step.thinkingItem.streaming) {
       step.thinkingItem.streaming = false
@@ -188,7 +193,7 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
     if (step.textItem) {
       step.textItem.streaming = false
     }
-    openSteps.delete(runId)
+    openSteps.delete(turnId)
   }
 
   const ensureFallbackText = (
@@ -208,7 +213,7 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
     const eventTs = ev.timestamp ?? new Date().toISOString()
 
     switch (p.type) {
-      case 'run.started': {
+      case 'turn.started': {
         isRunning = true
         pendingInteractions.clear()
         getOrCreateTurn(ev, eventTs, p.prompt)
@@ -217,10 +222,10 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
 
       case 'thinking.delta': {
         const turn = getOrCreateTurn(ev, eventTs)
-        const step = getOrCreateStep(ev.run_id)
+        const step = getOrCreateStep(ev.turn_id)
         if (!step.thinkingItem) {
           const item: Extract<ProjectedTurnItem, { kind: 'thinking' }> = {
-            id: `${ev.run_id}:think:${ev.seq}`,
+            id: `${ev.turn_id}:think:${ev.seq}`,
             kind: 'thinking',
             text: p.delta,
             streaming: true,
@@ -237,7 +242,7 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
 
       case 'text.delta': {
         const turn = getOrCreateTurn(ev, eventTs)
-        const step = getOrCreateStep(ev.run_id)
+        const step = getOrCreateStep(ev.turn_id)
         if (step.thinkingItem && step.thinkingItem.streaming) {
           step.thinkingItem.streaming = false
           if (step.thinkingStartedAtMs !== null) {
@@ -249,7 +254,7 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
         }
         if (!step.textItem) {
           const item: Extract<ProjectedTurnItem, { kind: 'text' }> = {
-            id: `${ev.run_id}:text:${ev.seq}`,
+            id: `${ev.turn_id}:text:${ev.seq}`,
             kind: 'text',
             text: p.delta,
             streaming: true
@@ -269,7 +274,7 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
             turn.userText = p.text
           }
         } else {
-          const step = openSteps.get(ev.run_id)
+          const step = openSteps.get(ev.turn_id)
           if (step?.thinkingItem) {
             step.thinkingItem.streaming = false
             if (step.thinkingItem.durationMs === null && step.thinkingStartedAtMs !== null) {
@@ -283,7 +288,7 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
             }
           } else if (p.thinking) {
             turn.items.push({
-              id: `${ev.run_id}:think:${ev.seq}`,
+              id: `${ev.turn_id}:think:${ev.seq}`,
               kind: 'thinking',
               text: p.thinking,
               streaming: false,
@@ -298,14 +303,14 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
             }
           } else if (p.text) {
             turn.items.push({
-              id: `${ev.run_id}:text:${ev.seq}`,
+              id: `${ev.turn_id}:text:${ev.seq}`,
               kind: 'text',
               text: p.text,
               streaming: false
             })
           }
 
-          openSteps.delete(ev.run_id)
+          openSteps.delete(ev.turn_id)
 
           if (p.usage) {
             turn.usage = p.usage
@@ -317,9 +322,9 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
 
       case 'tool.started': {
         const turn = getOrCreateTurn(ev, eventTs)
-        closeOpenStep(ev.run_id, eventTs)
+        closeOpenStep(ev.turn_id, eventTs)
         const category = classifyTool(p.tool_name)
-        const key = `${ev.run_id}:${p.tool_call_id}`
+        const key = `${ev.turn_id}:${p.tool_call_id}`
         if (!toolIndex.has(key)) {
           const item: ProjectedToolCall = {
             toolCallId: p.tool_call_id,
@@ -340,7 +345,7 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
             else last.counts.actions += 1
           } else {
             turn.items.push({
-              id: `${ev.run_id}:tools:${ev.seq}`,
+              id: `${ev.turn_id}:tools:${ev.seq}`,
               kind: 'tool_group',
               toolCalls: [item],
               counts: {
@@ -355,7 +360,7 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
       }
 
       case 'tool.output_delta': {
-        const key = `${ev.run_id}:${p.tool_call_id}`
+        const key = `${ev.turn_id}:${p.tool_call_id}`
         const item = toolIndex.get(key)
         if (item) {
           item.output += p.chunk
@@ -364,7 +369,7 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
       }
 
       case 'tool.completed': {
-        const key = `${ev.run_id}:${p.tool_call_id}`
+        const key = `${ev.turn_id}:${p.tool_call_id}`
         const item = toolIndex.get(key)
         if (item) {
           item.output = p.output
@@ -375,10 +380,10 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
       }
 
       case 'compaction': {
-        closeOpenStep(ev.run_id, eventTs)
+        closeOpenStep(ev.turn_id, eventTs)
         const turn = getOrCreateTurn(ev, eventTs)
         turn.items.push({
-          id: `${ev.run_id}:notice:${ev.seq}`,
+          id: `${ev.turn_id}:notice:${ev.seq}`,
           kind: 'notice',
           noticeKind: 'compaction',
           text:
@@ -390,10 +395,10 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
       }
 
       case 'retry': {
-        closeOpenStep(ev.run_id, eventTs)
+        closeOpenStep(ev.turn_id, eventTs)
         const turn = getOrCreateTurn(ev, eventTs)
         turn.items.push({
-          id: `${ev.run_id}:notice:${ev.seq}`,
+          id: `${ev.turn_id}:notice:${ev.seq}`,
           kind: 'notice',
           noticeKind: 'retry',
           text:
@@ -425,15 +430,15 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
         break
       }
 
-      case 'run.completed': {
+      case 'turn.completed': {
         isRunning = false
         pendingInteractions.clear()
-        closeOpenStep(ev.run_id, eventTs)
+        closeOpenStep(ev.turn_id, eventTs)
         const turn = getOrCreateTurn(ev, eventTs)
         turn.status = p.status
         turn.completedAt = eventTs
         turn.durationMs = Math.max(0, Date.parse(eventTs) - Date.parse(turn.startedAt))
-        ensureFallbackText(turn, p.final_text, `${ev.run_id}:final:${ev.seq}`)
+        ensureFallbackText(turn, p.final_text, `${ev.turn_id}:final:${ev.seq}`)
         if (p.usage) {
           turn.usage = p.usage
           latestUsage = p.usage
@@ -447,7 +452,7 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
       case 'runtime.error': {
         isRunning = false
         pendingInteractions.clear()
-        closeOpenStep(ev.run_id, eventTs)
+        closeOpenStep(ev.turn_id, eventTs)
         const turn = getOrCreateTurn(ev, eventTs)
         turn.status = 'failed'
         turn.completedAt = eventTs

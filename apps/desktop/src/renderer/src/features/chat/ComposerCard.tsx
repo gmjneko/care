@@ -64,7 +64,7 @@ export function ComposerCard({
   const submitPrompt = useSessionStore((s) => s.submitPrompt)
   const sendFollowUp = useSessionStore((s) => s.sendFollowUp)
   const sendSteer = useSessionStore((s) => s.sendSteer)
-  const abortActiveRun = useSessionStore((s) => s.abortActiveRun)
+  const abortActiveTurn = useSessionStore((s) => s.abortActiveTurn)
 
   useEffect(() => {
     const el = textareaRef.current
@@ -268,7 +268,7 @@ export function ComposerCard({
               )}
               <button
                 type="button"
-                onClick={() => void abortActiveRun()}
+                onClick={() => void abortActiveTurn()}
                 title="中止当前执行"
                 className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-primary-fg)] transition-all hover:opacity-85 active:scale-95"
               >

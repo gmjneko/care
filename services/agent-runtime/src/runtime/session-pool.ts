@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { ExtensionFactory, SessionManager } from '@mariozechner/pi-coding-agent'
 import type { ModelEndpointInput, ThinkingLevel, ToolPolicy } from '@care/protocol'
-import type { CareRunFlags } from '../pi/extensions/index.ts'
+import type { CareTurnFlags } from '../pi/extensions/index.ts'
 import { createManagedPiSession, type ManagedPiSession } from '../pi/session-factory.ts'
 import type { PiSessionHistoryStore } from '../storage/types.ts'
 
@@ -19,7 +19,7 @@ export interface AcquireSessionParams {
     endpoint: ModelEndpointInput | null
     thinkingLevel: ThinkingLevel | null
     toolPolicy: ToolPolicy
-    runFlags: CareRunFlags
+    turnFlags: CareTurnFlags
     skills: readonly string[]
     extensions: readonly string[]
 }
@@ -81,7 +81,7 @@ export class HotSessionPool {
                 clearTimeout(existing.idleTimer)
                 existing.idleTimer = null
             }
-            existing.managed.setRunFlags(params.runFlags)
+            existing.managed.setTurnFlags(params.turnFlags)
             return existing
         }
 
@@ -104,7 +104,7 @@ export class HotSessionPool {
             endpoint: params.endpoint,
             thinkingLevel: params.thinkingLevel,
             toolPolicy: params.toolPolicy,
-            runFlags: params.runFlags,
+            turnFlags: params.turnFlags,
             skills: params.skills,
             extensions: params.extensions,
             builtinExtensionFactories: this.builtinExtensionFactories

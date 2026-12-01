@@ -37,20 +37,20 @@ export const InteractionResponseSchema = z.object({
 })
 export type InteractionResponse = z.infer<typeof InteractionResponseSchema>
 
-export const RunStartedEventSchema = z.object({
-    type: z.literal('run.started'),
+export const TurnStartedEventSchema = z.object({
+    type: z.literal('turn.started'),
     prompt: z.string()
 })
-export type RunStartedEvent = z.infer<typeof RunStartedEventSchema>
+export type TurnStartedEvent = z.infer<typeof TurnStartedEventSchema>
 
-export const RunCompletedEventSchema = z.object({
-    type: z.literal('run.completed'),
+export const TurnCompletedEventSchema = z.object({
+    type: z.literal('turn.completed'),
     status: z.enum(['completed', 'aborted', 'failed']),
     final_text: z.string().default(''),
     usage: TokenUsageSchema.nullable().default(null),
     failure: AgentFailureSchema.nullable().default(null)
 })
-export type RunCompletedEvent = z.infer<typeof RunCompletedEventSchema>
+export type TurnCompletedEvent = z.infer<typeof TurnCompletedEventSchema>
 
 export const RuntimeErrorEventSchema = z.object({
     type: z.literal('runtime.error'),
@@ -159,8 +159,8 @@ export const InteractionResolvedEventSchema = z.object({
 export type InteractionResolvedEvent = z.infer<typeof InteractionResolvedEventSchema>
 
 export const RuntimeEventPayloadSchema = z.discriminatedUnion('type', [
-    RunStartedEventSchema,
-    RunCompletedEventSchema,
+    TurnStartedEventSchema,
+    TurnCompletedEventSchema,
     RuntimeErrorEventSchema,
     TextDeltaEventSchema,
     ThinkingDeltaEventSchema,
@@ -183,7 +183,7 @@ export const EPHEMERAL_EVENT_TYPES = new Set<RuntimeEventPayload['type']>([
 ])
 
 export const TERMINAL_EVENT_TYPES = new Set<RuntimeEventPayload['type']>([
-    'run.completed',
+    'turn.completed',
     'runtime.error'
 ])
 
@@ -194,8 +194,8 @@ export function isEphemeralEventType(type: RuntimeEventPayload['type']): boolean
 export const RuntimeEventSchema = z.object({
     seq: z.number().int().positive(),
     timestamp: z.string(),
-    run_id: z.string(),
     session_id: z.string(),
+    turn_id: z.string(),
     is_ephemeral: z.boolean(),
     payload: RuntimeEventPayloadSchema
 })

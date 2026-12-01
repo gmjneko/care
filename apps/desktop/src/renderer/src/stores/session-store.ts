@@ -1,6 +1,11 @@
 import { create } from 'zustand'
 import { mergeCanonicalEvents } from '@renderer/sdk/event-projection'
-import type { InteractionResponse, RuntimeEvent, SessionSummary } from '@renderer/sdk/runtime-types'
+import type {
+  InteractionResponse,
+  RuntimeEvent,
+  SessionStatus,
+  SessionSummary
+} from '@renderer/sdk/runtime-types'
 import { useRuntimeStore } from './runtime-store'
 import { useWorkbenchStore } from './workbench-store'
 
@@ -10,7 +15,7 @@ interface SessionStoreState {
 
   activeSessionId: string | null
   activeWorkspaceDir: string | null
-  activeRunId: string | null
+  isStreaming: boolean
   events: RuntimeEvent[]
   loadingSession: boolean
   submitting: boolean
@@ -22,7 +27,7 @@ interface SessionStoreState {
   submitPrompt: (prompt: string) => Promise<void>
   sendFollowUp: (message: string) => Promise<void>
   sendSteer: (message: string) => Promise<void>
-  abortActiveRun: () => Promise<void>
+  abortActiveTurn: () => Promise<void>
   respondInteraction: (response: InteractionResponse) => Promise<void>
   clearError: () => void
 }
@@ -42,6 +47,10 @@ function cancelActiveStream(): void {
 
 function createSessionId(): string {
   return `sess-${crypto.randomUUID().slice(0, 12)}`
+}
+
+function isActiveStatus(status: SessionStatus): boolean {
+  return status === 'running' || status === 'waiting_interaction'
 }
 
 export const useSessionStore = create<SessionStoreState>((set, get) => {
@@ -65,16 +74,16 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
     }
   }
 
-  const attachRunStream = (runId: string, sessionId: string, afterSeq = 0): void => {
+  const attachSessionStream = (sessionId: string, afterSeq = 0): void => {
     cancelActiveStream()
     const client = useRuntimeStore.getState().client
     if (!client) return
 
     const controller = new AbortController()
     activeAbortController = controller
-    set({ activeRunId: runId, error: null })
+    set({ isStreaming: true, error: null })
 
-    void client.streamRunEvents(runId, {
+    void client.streamSessionEvents(sessionId, {
       afterSeq,
       signal: controller.signal,
       onEvent: (ev) => {
@@ -84,7 +93,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
       onError: (err) => {
         if (get().activeSessionId !== sessionId) return
         flushBufferedEvents()
-        set({ error: err.message, activeRunId: null })
+        set({ error: err.message, isStreaming: false })
         void get().refreshSessions()
       },
       onDone: async () => {
@@ -93,11 +102,11 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
         try {
           const latest = await client.getSession(sessionId)
           if (get().activeSessionId === sessionId) {
-            set({ activeRunId: latest.active_run_id })
+            set({ isStreaming: isActiveStatus(latest.status) })
           }
         } catch {
           if (get().activeSessionId === sessionId) {
-            set({ activeRunId: null })
+            set({ isStreaming: false })
           }
         }
         await get().refreshSessions()
@@ -111,7 +120,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
 
     activeSessionId: null,
     activeWorkspaceDir: null,
-    activeRunId: null,
+    isStreaming: false,
     events: [],
     loadingSession: false,
     submitting: false,
@@ -146,7 +155,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
       set({
         activeSessionId: null,
         activeWorkspaceDir: null,
-        activeRunId: null,
+        isStreaming: false,
         events: [],
         error: null
       })
@@ -163,7 +172,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
       set({
         activeSessionId: session.session_id,
         activeWorkspaceDir: session.workspace_dir,
-        activeRunId: session.active_run_id,
+        isStreaming: isActiveStatus(session.status),
         loadingSession: true,
         events: [],
         error: null
@@ -175,21 +184,22 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
           client.getSession(session.session_id)
         ])
         if (get().activeSessionId !== session.session_id) return
+        const active = isActiveStatus(latest.status)
         set({
           events,
-          activeRunId: latest.active_run_id,
+          isStreaming: active,
           loadingSession: false
         })
 
-        if (latest.active_run_id) {
-          const runEvents = events.filter((e) => e.run_id === latest.active_run_id)
-          const lastSeq = runEvents.length > 0 ? runEvents[runEvents.length - 1].seq : 0
-          attachRunStream(latest.active_run_id, session.session_id, lastSeq)
+        if (active) {
+          const lastSeq = events.length > 0 ? events[events.length - 1].seq : 0
+          attachSessionStream(session.session_id, lastSeq)
         }
       } catch (err) {
         if (get().activeSessionId !== session.session_id) return
         set({
           loadingSession: false,
+          isStreaming: false,
           error: err instanceof Error ? err.message : String(err)
         })
       }
@@ -214,6 +224,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
       }
 
       const sessionId = state.activeSessionId || createSessionId()
+      const prevLastSeq = state.events.length > 0 ? state.events[state.events.length - 1].seq : 0
 
       set({
         submitting: true,
@@ -223,10 +234,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
       })
 
       try {
-        const snap = await client.startRun({
+        await client.promptSession(sessionId, {
           prompt: trimmed,
           workspace_dir: workspaceDir,
-          session_id: sessionId,
           profile: wb.selectedProfile,
           thinking_level: wb.selectedThinkingLevel,
           approval_enabled: wb.approvalEnabled,
@@ -234,7 +244,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
         })
         wb.addWorkspace(workspaceDir)
         set({ submitting: false })
-        attachRunStream(snap.run_id, snap.session_id, 0)
+        attachSessionStream(sessionId, prevLastSeq)
         void get().refreshSessions()
       } catch (err) {
         set({
@@ -246,11 +256,11 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
 
     sendFollowUp: async (message) => {
       const trimmed = message.trim()
-      const { activeRunId } = get()
+      const { activeSessionId, isStreaming } = get()
       const client = useRuntimeStore.getState().client
-      if (!trimmed || !activeRunId || !client) return
+      if (!trimmed || !activeSessionId || !isStreaming || !client) return
       try {
-        await client.followUpRun(activeRunId, trimmed)
+        await client.followUpSession(activeSessionId, trimmed)
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err) })
       }
@@ -258,34 +268,34 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
 
     sendSteer: async (message) => {
       const trimmed = message.trim()
-      const { activeRunId } = get()
+      const { activeSessionId, isStreaming } = get()
       const client = useRuntimeStore.getState().client
-      if (!trimmed || !activeRunId || !client) return
+      if (!trimmed || !activeSessionId || !isStreaming || !client) return
       try {
-        await client.steerRun(activeRunId, trimmed)
+        await client.steerSession(activeSessionId, trimmed)
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err) })
       }
     },
 
-    abortActiveRun: async () => {
-      const { activeRunId } = get()
+    abortActiveTurn: async () => {
+      const { activeSessionId, isStreaming } = get()
       const client = useRuntimeStore.getState().client
-      if (!activeRunId || !client) return
+      if (!activeSessionId || !isStreaming || !client) return
       try {
-        await client.abortRun(activeRunId)
+        await client.abortSession(activeSessionId)
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err) })
       }
     },
 
     respondInteraction: async (response) => {
-      const { activeRunId } = get()
+      const { activeSessionId } = get()
       const client = useRuntimeStore.getState().client
-      if (!client || !activeRunId) return
+      if (!client || !activeSessionId) return
       set({ error: null })
       try {
-        await client.respondInteraction(activeRunId, response)
+        await client.respondInteraction(activeSessionId, response)
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err) })
       }

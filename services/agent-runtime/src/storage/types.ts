@@ -11,8 +11,7 @@ export interface UpsertSessionInput {
     workspace_dir: string
     title: string
     status: SessionStatus
-    active_run_id: string | null
-    last_run_id: string | null
+    last_seq: number
     history_ref: string | null
     created_at: string
     updated_at: string
@@ -26,12 +25,11 @@ export interface RuntimeStore {
     getSession(sessionId: string): SessionRecord | null
     listSessions(options?: { workspaceDir?: string | null; limit?: number }): SessionRecord[]
     upsertSession(record: UpsertSessionInput): void
-    updateSessionStatus(
+    updateSession(
         sessionId: string,
         patch: {
-            status: SessionStatus
-            active_run_id?: string | null
-            last_run_id?: string | null
+            status?: SessionStatus
+            last_seq?: number
             history_ref?: string | null
             updated_at?: string
         }
@@ -39,7 +37,7 @@ export interface RuntimeStore {
     deleteSession(sessionId: string): boolean
 
     appendEvent(event: RuntimeEvent): void
-    listSessionEvents(sessionId: string): RuntimeEvent[]
+    listSessionEvents(sessionId: string, afterSeq?: number): RuntimeEvent[]
 
     /** Marks stale `running` / `waiting_interaction` sessions from a previous crash as `aborted`. */
     reconcileInterruptedSessions(nowIso?: string): number
@@ -57,26 +55,16 @@ export interface RuntimeStore {
  * and serialize/hydrate entries directly from SQLite/PostgreSQL/OSS without touching local files.
  */
 export interface PiSessionHistoryStore {
-    /**
-     * Prepare a `SessionManager` instance for the given session.
-     * Returns both the manager passed into `createAgentSession` and an opaque `historyRef`
-     * stored alongside the session record.
-     */
     open(params: { sessionId: string; workspaceDir: string; existingRef: string | null }): Promise<{
         sessionManager: SessionManager
         historyRef: string
     }>
 
-    /**
-     * Optional flush hook invoked after a turn settles (no-op for Strategy A file-backed
-     * SessionManager; persists in-memory JSONL entries to DB/OSS in Strategy B).
-     */
     flush?(params: {
         sessionId: string
         historyRef: string
         sessionManager: SessionManager
     }): Promise<void>
 
-    /** Optional cleanup hook invoked when a session is deleted. */
     delete?(params: { sessionId: string; historyRef: string | null }): Promise<void>
 }

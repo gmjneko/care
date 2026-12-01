@@ -10,7 +10,7 @@ const APPROVAL_REQUIRED_TOOLS = new Set(['bash', 'edit', 'write'])
 export function createApprovalGateExtension(ctx: CareExtensionContext): ExtensionFactory {
     return (pi) => {
         pi.on('tool_call', async (event) => {
-            if (!ctx.getRunFlags().approvalEnabled) {
+            if (!ctx.getTurnFlags().approvalEnabled) {
                 return undefined
             }
             if (!APPROVAL_REQUIRED_TOOLS.has(event.toolName)) {

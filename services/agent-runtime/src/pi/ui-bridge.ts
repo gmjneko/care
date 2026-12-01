@@ -38,13 +38,13 @@ export class PiUiBridge {
     private interactionMode: InteractionMode = 'cancel'
     private callbacks: UiBridgeCallbacks | null = null
 
-    public attachRun(mode: InteractionMode, callbacks: UiBridgeCallbacks): void {
+    public attachTurn(mode: InteractionMode, callbacks: UiBridgeCallbacks): void {
         this.interactionMode = mode
         this.callbacks = callbacks
     }
 
-    public detachRun(): void {
-        this.cancelAll('Run ended before interaction was resolved')
+    public detachTurn(): void {
+        this.cancelAll('Turn ended before interaction was resolved')
         this.callbacks = null
         this.interactionMode = 'cancel'
     }

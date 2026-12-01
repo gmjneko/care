@@ -5,11 +5,11 @@ import type {
   InteractionResponse,
   LocalSettingsResponse,
   LocalSettingsUpdate,
-  RunSnapshot,
+  PromptAcceptedResponse,
+  PromptSessionRequest,
   RuntimeEvent,
   SessionSummary,
-  SkillInfo,
-  StartRunRequest
+  SkillInfo
 } from './runtime-types'
 
 export class RuntimeApiError extends Error {
@@ -29,7 +29,7 @@ export interface RuntimeClientConfig {
   authToken: string | null
 }
 
-export interface StreamRunOptions {
+export interface StreamSessionOptions {
   afterSeq?: number
   signal?: AbortSignal
   onEvent: (event: RuntimeEvent) => void
@@ -74,32 +74,43 @@ export class RuntimeClient {
     return this.request<void>('DELETE', `/sessions/${encodeURIComponent(sessionId)}`)
   }
 
-  public getSessionEvents(sessionId: string): Promise<RuntimeEvent[]> {
-    return this.request<RuntimeEvent[]>('GET', `/sessions/${encodeURIComponent(sessionId)}/events`)
+  public getSessionEvents(sessionId: string, afterSeq?: number): Promise<RuntimeEvent[]> {
+    const suffix = afterSeq && afterSeq > 0 ? `?after_seq=${afterSeq}` : ''
+    return this.request<RuntimeEvent[]>(
+      'GET',
+      `/sessions/${encodeURIComponent(sessionId)}/events${suffix}`
+    )
   }
 
-  public startRun(body: StartRunRequest): Promise<RunSnapshot> {
-    return this.request<RunSnapshot>('POST', '/runs', { body })
+  public promptSession(
+    sessionId: string,
+    body: PromptSessionRequest
+  ): Promise<PromptAcceptedResponse> {
+    return this.request<PromptAcceptedResponse>(
+      'POST',
+      `/sessions/${encodeURIComponent(sessionId)}/prompt`,
+      { body }
+    )
   }
 
-  public steerRun(runId: string, message: string): Promise<void> {
-    return this.request<void>('POST', `/runs/${encodeURIComponent(runId)}/steer`, {
+  public steerSession(sessionId: string, message: string): Promise<void> {
+    return this.request<void>('POST', `/sessions/${encodeURIComponent(sessionId)}/steer`, {
       body: { message }
     })
   }
 
-  public followUpRun(runId: string, message: string): Promise<void> {
-    return this.request<void>('POST', `/runs/${encodeURIComponent(runId)}/follow-up`, {
+  public followUpSession(sessionId: string, message: string): Promise<void> {
+    return this.request<void>('POST', `/sessions/${encodeURIComponent(sessionId)}/follow-up`, {
       body: { message }
     })
   }
 
-  public abortRun(runId: string): Promise<void> {
-    return this.request<void>('POST', `/runs/${encodeURIComponent(runId)}/abort`)
+  public abortSession(sessionId: string): Promise<void> {
+    return this.request<void>('POST', `/sessions/${encodeURIComponent(sessionId)}/abort`)
   }
 
-  public respondInteraction(runId: string, response: InteractionResponse): Promise<void> {
-    return this.request<void>('POST', `/runs/${encodeURIComponent(runId)}/interactions`, {
+  public respondInteraction(sessionId: string, response: InteractionResponse): Promise<void> {
+    return this.request<void>('POST', `/sessions/${encodeURIComponent(sessionId)}/interactions`, {
       body: { response }
     })
   }
@@ -118,10 +129,13 @@ export class RuntimeClient {
   }
 
   /**
-   * Subscribe to a run's SSE event stream using fetch + ReadableStream so Authorization headers
-   * and Last-Event-ID replay work reliably in Electron.
+   * Subscribe to a session's SSE event stream using fetch + ReadableStream so Authorization
+   * headers and Last-Event-ID replay work reliably in Electron.
    */
-  public async streamRunEvents(runId: string, options: StreamRunOptions): Promise<void> {
+  public async streamSessionEvents(
+    sessionId: string,
+    options: StreamSessionOptions
+  ): Promise<void> {
     let lastSeq = options.afterSeq ?? 0
     let attempts = 0
     const maxRetries = 3
@@ -137,7 +151,7 @@ export class RuntimeClient {
         headers['Last-Event-ID'] = String(lastSeq)
       }
 
-      const url = `${this.baseUrl}/runs/${encodeURIComponent(runId)}/events`
+      const url = `${this.baseUrl}/sessions/${encodeURIComponent(sessionId)}/stream`
       let sawTerminal = false
 
       try {

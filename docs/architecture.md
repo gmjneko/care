@@ -11,7 +11,7 @@ CARE 是一套面向本地高效创作与未来企业云端托管的 **双模 AI
 
 在 v2.0 重构中，系统主动做了结构性减法：
 
-1. **移除重型 Workflow / LangGraph 编排层**：放弃维护复杂的多节点状态图、子图等待节点与双表 WAL 对账，回归以 **`Session`（会话）+ `Run`（单轮执行）** 为核心的极简交互模型。未来如确需多步骤或子任务委派，直接在 `pi-sdk` 内通过 Extension Tool 按需实现。
+1. **极简单一顶层模型（`Session`）**：移除重型 Workflow / LangGraph 编排层与多余的 `Run` 顶层资源，回归以 **`Session`（单 Agent 上下文会话）** 为唯一顶层资源的极简模型（事件信封仅用轻量 `turn_id` 区分每轮对话与会话内单调 `seq`）。未来支持 Subagent 或 Agent Team 多智能体协作时，本质上就是多个关联 `Session` 并行协作。
 2. **全栈 TypeScript Monorepo**：前端、协议与 `services/agent-runtime` 统一采用 TypeScript + `pnpm` 管理，直接共享 `@care/protocol`（Zod Schema + TS 类型），彻底消除 Python 打包与跨语言契约同步开销。
 3. **进程内 `pi-sdk` 集成**：以 `@mariozechner/pi-coding-agent` SDK 替代 `pi --mode rpc` 子进程 JSONL 通信，原生获得 **代码级 TS 插件（`ExtensionFactory`）**、**纯内存密钥注入（`AuthStorage.inMemory`）**、**纯内存 Promise 热审批（`ExtensionUIContext`）** 与 **可插拔会话存储抽象（`PiSessionHistoryStore`）**。
 
@@ -34,7 +34,7 @@ CARE 是一套面向本地高效创作与未来企业云端托管的 **双模 AI
 ┌────────────────────────────────────────────────────────────────────────────┐
 │                同构 Agent 运行时 (services/agent-runtime)                   │
 │   TypeScript + Node.js 22+ + Hono HTTP/SSE                                 │
-│   ├─ RunService（单 Session 串行锁、热会话 TTL 缓存、seq 分配、SSE 扇出）      │
+│   ├─ SessionService（单 Session 串行锁、热会话池、Turn 生命周期与 SSE 扇出）  │
 │   ├─ PiSessionFactory（pi-sdk: createAgentSession / DefaultResourceLoader） │
 │   │    ├─ 内置扩展：approval-gate（后续扩展 MCP / 上下文 / 子 Agent 工具）     │
 │   │    ├─ PiEventNormalizer（AgentSessionEvent -> Canonical RuntimeEvent）  │
@@ -69,7 +69,7 @@ CARE/
 │   └── desktop/
 │       └── desktop-frontend-design.md # Electron 桌面端前端架构与界面设计
 ├── packages/
-│   └── protocol/                      # @care/protocol: 事件、Session/Run/Settings/Skill 契约
+│   └── protocol/                      # @care/protocol: 事件、Session/Settings/Skill 契约
 ├── services/
 │   └── agent-runtime/                 # @care/agent-runtime: Hono + node:sqlite + pi-sdk
 └── apps/

@@ -9,8 +9,7 @@ interface SessionRow {
     workspace_dir: string
     title: string
     status: string
-    active_run_id: string | null
-    last_run_id: string | null
+    last_seq: number
     history_ref: string | null
     created_at: string
     updated_at: string
@@ -28,39 +27,50 @@ export class SqliteRuntimeStore implements RuntimeStore {
             mkdirSync(dirname(dbPath), { recursive: true })
         }
         this.db = new DatabaseSync(dbPath)
+        this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
+        this.ensureSchema()
+    }
+
+    private ensureSchema(): void {
+        const cols = this.db.prepare('PRAGMA table_info(care_sessions)').all() as Array<{
+            name?: string
+        }>
+        if (cols.length > 0 && !cols.some((c) => c.name === 'last_seq')) {
+            // Reset pre-v2 development tables whose schema used run_id instead of session-level seq.
+            this.db.exec(
+                'DROP TABLE IF EXISTS care_session_events; DROP TABLE IF EXISTS care_sessions;'
+            )
+        }
+
         this.db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA foreign_keys = ON;
+            CREATE TABLE IF NOT EXISTS care_sessions (
+                session_id TEXT PRIMARY KEY,
+                workspace_dir TEXT NOT NULL,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL,
+                last_seq INTEGER NOT NULL DEFAULT 0,
+                history_ref TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
 
-      CREATE TABLE IF NOT EXISTS care_sessions (
-        session_id TEXT PRIMARY KEY,
-        workspace_dir TEXT NOT NULL,
-        title TEXT NOT NULL,
-        status TEXT NOT NULL,
-        active_run_id TEXT,
-        last_run_id TEXT,
-        history_ref TEXT,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
+            CREATE INDEX IF NOT EXISTS idx_care_sessions_updated
+                ON care_sessions (updated_at DESC);
 
-      CREATE INDEX IF NOT EXISTS idx_care_sessions_updated
-        ON care_sessions (updated_at DESC);
+            CREATE TABLE IF NOT EXISTS care_session_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                turn_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                event_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE (session_id, seq),
+                FOREIGN KEY (session_id) REFERENCES care_sessions(session_id) ON DELETE CASCADE
+            );
 
-      CREATE TABLE IF NOT EXISTS care_session_events (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        session_id TEXT NOT NULL,
-        run_id TEXT NOT NULL,
-        seq INTEGER NOT NULL,
-        event_json TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        UNIQUE (run_id, seq),
-        FOREIGN KEY (session_id) REFERENCES care_sessions(session_id) ON DELETE CASCADE
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_care_session_events_session
-        ON care_session_events (session_id, id ASC);
-    `)
+            CREATE INDEX IF NOT EXISTS idx_care_session_events_session
+                ON care_session_events (session_id, seq ASC);
+        `)
     }
 
     public getSession(sessionId: string): SessionRecord | null {
@@ -91,37 +101,34 @@ export class SqliteRuntimeStore implements RuntimeStore {
         this.db
             .prepare(
                 `INSERT INTO care_sessions (
-          session_id, workspace_dir, title, status, active_run_id, last_run_id,
-          history_ref, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(session_id) DO UPDATE SET
-          workspace_dir = excluded.workspace_dir,
-          title = excluded.title,
-          status = excluded.status,
-          active_run_id = excluded.active_run_id,
-          last_run_id = excluded.last_run_id,
-          history_ref = COALESCE(excluded.history_ref, care_sessions.history_ref),
-          updated_at = excluded.updated_at`
+                    session_id, workspace_dir, title, status, last_seq,
+                    history_ref, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    workspace_dir = excluded.workspace_dir,
+                    title = excluded.title,
+                    status = excluded.status,
+                    last_seq = MAX(care_sessions.last_seq, excluded.last_seq),
+                    history_ref = COALESCE(excluded.history_ref, care_sessions.history_ref),
+                    updated_at = excluded.updated_at`
             )
             .run(
                 record.session_id,
                 record.workspace_dir,
                 record.title,
                 record.status,
-                record.active_run_id,
-                record.last_run_id,
+                record.last_seq,
                 record.history_ref,
                 record.created_at,
                 record.updated_at
             )
     }
 
-    public updateSessionStatus(
+    public updateSession(
         sessionId: string,
         patch: {
-            status: SessionStatus
-            active_run_id?: string | null
-            last_run_id?: string | null
+            status?: SessionStatus
+            last_seq?: number
             history_ref?: string | null
             updated_at?: string
         }
@@ -131,13 +138,14 @@ export class SqliteRuntimeStore implements RuntimeStore {
         this.db
             .prepare(
                 `UPDATE care_sessions
-         SET status = ?, active_run_id = ?, last_run_id = ?, history_ref = ?, updated_at = ?
-         WHERE session_id = ?`
+                 SET status = ?, last_seq = ?, history_ref = ?, updated_at = ?
+                 WHERE session_id = ?`
             )
             .run(
-                patch.status,
-                patch.active_run_id !== undefined ? patch.active_run_id : current.active_run_id,
-                patch.last_run_id !== undefined ? patch.last_run_id : current.last_run_id,
+                patch.status ?? current.status,
+                patch.last_seq !== undefined
+                    ? Math.max(current.last_seq, patch.last_seq)
+                    : current.last_seq,
                 patch.history_ref !== undefined ? patch.history_ref : current.history_ref,
                 patch.updated_at ?? new Date().toISOString(),
                 sessionId
@@ -156,18 +164,26 @@ export class SqliteRuntimeStore implements RuntimeStore {
         this.db
             .prepare(
                 `INSERT OR IGNORE INTO care_session_events (
-          session_id, run_id, seq, event_json, created_at
-        ) VALUES (?, ?, ?, ?, ?)`
+                    session_id, turn_id, seq, event_json, created_at
+                ) VALUES (?, ?, ?, ?, ?)`
             )
-            .run(event.session_id, event.run_id, event.seq, JSON.stringify(event), event.timestamp)
+            .run(event.session_id, event.turn_id, event.seq, JSON.stringify(event), event.timestamp)
+
+        this.db
+            .prepare(
+                `UPDATE care_sessions
+                 SET last_seq = MAX(last_seq, ?), updated_at = ?
+                 WHERE session_id = ?`
+            )
+            .run(event.seq, event.timestamp, event.session_id)
     }
 
-    public listSessionEvents(sessionId: string): RuntimeEvent[] {
+    public listSessionEvents(sessionId: string, afterSeq = 0): RuntimeEvent[] {
         const rows = this.db
             .prepare(
-                'SELECT event_json FROM care_session_events WHERE session_id = ? ORDER BY id ASC'
+                'SELECT event_json FROM care_session_events WHERE session_id = ? AND seq > ? ORDER BY seq ASC'
             )
-            .all(sessionId) as unknown as EventRow[]
+            .all(sessionId, Math.max(0, afterSeq)) as unknown as EventRow[]
         return rows.map((row) => JSON.parse(row.event_json) as RuntimeEvent)
     }
 
@@ -175,45 +191,46 @@ export class SqliteRuntimeStore implements RuntimeStore {
         const stale = this.db
             .prepare(
                 `SELECT * FROM care_sessions
-         WHERE status IN ('running', 'waiting_interaction') OR active_run_id IS NOT NULL`
+                 WHERE status IN ('running', 'waiting_interaction')`
             )
             .all() as unknown as SessionRow[]
 
         for (const row of stale) {
-            if (row.active_run_id) {
-                const lastSeqRow = this.db
-                    .prepare('SELECT MAX(seq) AS max_seq FROM care_session_events WHERE run_id = ?')
-                    .get(row.active_run_id) as { max_seq: number | null } | undefined
-                const nextSeq = (lastSeqRow?.max_seq ?? 0) + 1
-                const abortEvent: RuntimeEvent = {
-                    seq: nextSeq,
-                    timestamp: nowIso,
-                    run_id: row.active_run_id,
-                    session_id: row.session_id,
-                    is_ephemeral: false,
-                    payload: {
-                        type: 'run.completed',
-                        status: 'aborted',
-                        final_text: '',
-                        usage: null,
-                        failure: {
-                            failure_class: 'transport_error',
-                            message: 'Runtime restarted before the previous run completed.',
-                            code: 'runtime_restarted',
-                            retryable: true
-                        }
+            const lastEventRow = this.db
+                .prepare(
+                    'SELECT turn_id, seq FROM care_session_events WHERE session_id = ? ORDER BY seq DESC LIMIT 1'
+                )
+                .get(row.session_id) as { turn_id: string; seq: number } | undefined
+
+            const nextSeq = Math.max(row.last_seq, lastEventRow?.seq ?? 0) + 1
+            const abortEvent: RuntimeEvent = {
+                seq: nextSeq,
+                timestamp: nowIso,
+                session_id: row.session_id,
+                turn_id: lastEventRow?.turn_id ?? 'turn-reconciled',
+                is_ephemeral: false,
+                payload: {
+                    type: 'turn.completed',
+                    status: 'aborted',
+                    final_text: '',
+                    usage: null,
+                    failure: {
+                        failure_class: 'transport_error',
+                        message: 'Runtime restarted before the previous turn completed.',
+                        code: 'runtime_restarted',
+                        retryable: true
                     }
                 }
-                this.appendEvent(abortEvent)
             }
+            this.appendEvent(abortEvent)
 
             this.db
                 .prepare(
                     `UPDATE care_sessions
-           SET status = 'aborted', active_run_id = NULL, updated_at = ?
-           WHERE session_id = ?`
+                     SET status = 'aborted', last_seq = ?, updated_at = ?
+                     WHERE session_id = ?`
                 )
-                .run(nowIso, row.session_id)
+                .run(nextSeq, nowIso, row.session_id)
         }
 
         return stale.length
@@ -230,8 +247,7 @@ function mapSessionRow(row: SessionRow): SessionRecord {
         workspace_dir: row.workspace_dir,
         title: row.title,
         status: row.status as SessionStatus,
-        active_run_id: row.active_run_id,
-        last_run_id: row.last_run_id,
+        last_seq: Number(row.last_seq ?? 0),
         history_ref: row.history_ref,
         created_at: row.created_at,
         updated_at: row.updated_at

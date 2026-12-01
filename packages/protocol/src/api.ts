@@ -21,9 +21,6 @@ export type ToolPolicy = z.infer<typeof ToolPolicySchema>
 export const InteractionModeSchema = z.enum(['wait', 'cancel'])
 export type InteractionMode = z.infer<typeof InteractionModeSchema>
 
-export const RunStatusSchema = z.enum(['running', 'completed', 'failed', 'aborted'])
-export type RunStatus = z.infer<typeof RunStatusSchema>
-
 export const SessionStatusSchema = z.enum([
     'idle',
     'running',
@@ -88,27 +85,16 @@ export const SessionSummarySchema = z.object({
     workspace_dir: z.string(),
     title: z.string(),
     status: SessionStatusSchema,
-    active_run_id: z.string().nullable(),
-    last_run_id: z.string().nullable(),
+    last_seq: z.number().int().nonnegative(),
     created_at: z.string(),
     updated_at: z.string()
 })
 export type SessionSummary = z.infer<typeof SessionSummarySchema>
 
-export const RunSnapshotSchema = z.object({
-    run_id: z.string(),
-    session_id: z.string(),
-    status: RunStatusSchema,
-    last_seq: z.number().int().nonnegative(),
-    error: z.string().nullable()
-})
-export type RunSnapshot = z.infer<typeof RunSnapshotSchema>
-
-export const StartRunRequestSchema = z.object({
+export const PromptSessionRequestSchema = z.object({
     prompt: z.string().trim().min(1, 'prompt is required'),
-    workspace_dir: z.string().trim().min(1, 'workspace_dir is required'),
-    session_id: z.string().trim().min(1).nullable().optional().default(null),
-    run_id: z.string().trim().min(1).nullable().optional().default(null),
+    workspace_dir: z.string().trim().min(1).nullable().optional().default(null),
+    turn_id: z.string().trim().min(1).nullable().optional().default(null),
     profile: z.string().trim().min(1).nullable().optional().default(null),
     endpoint: ModelEndpointInputSchema.nullable().optional().default(null),
     thinking_level: ThinkingLevelSchema.nullable().optional().default(null),
@@ -118,8 +104,16 @@ export const StartRunRequestSchema = z.object({
     skills: z.array(z.string().trim().min(1)).optional(),
     extensions: z.array(z.string().trim().min(1)).optional()
 })
-export type StartRunRequest = z.input<typeof StartRunRequestSchema>
-export type ParsedStartRunRequest = z.infer<typeof StartRunRequestSchema>
+export type PromptSessionRequest = z.input<typeof PromptSessionRequestSchema>
+export type ParsedPromptSessionRequest = z.infer<typeof PromptSessionRequestSchema>
+
+export const PromptAcceptedResponseSchema = z.object({
+    session_id: z.string(),
+    turn_id: z.string(),
+    status: SessionStatusSchema,
+    last_seq: z.number().int().nonnegative()
+})
+export type PromptAcceptedResponse = z.infer<typeof PromptAcceptedResponseSchema>
 
 export const MessageControlRequestSchema = z.object({
     message: z.string().trim().min(1, 'message is required')
