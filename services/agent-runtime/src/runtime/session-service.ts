@@ -31,6 +31,7 @@ export interface SessionServiceOptions {
     historyStore: PiSessionHistoryStore
     builtinExtensionFactories?: readonly ExtensionFactory[]
     sessionIdleTtlMs?: number
+    maxHotSessions?: number
 }
 
 interface ResolvedTurnConfig {
@@ -86,7 +87,9 @@ export class SessionService {
     private readonly historyStore: PiSessionHistoryStore
     private readonly streamHub: SessionStreamHub
     private readonly sessionPool: HotSessionPool
-    private readonly startingSessions = new Set<string>()
+    private readonly startingSessions = new Map<string, Promise<void>>()
+    private readonly deletingSessions = new Map<string, Promise<void>>()
+    private shuttingDown = false
 
     constructor(options: SessionServiceOptions) {
         this.mode = options.mode
@@ -101,7 +104,9 @@ export class SessionService {
             careHome: options.careHome,
             historyStore: options.historyStore,
             builtinExtensionFactories: options.builtinExtensionFactories,
-            idleTtlMs: options.sessionIdleTtlMs
+            idleTtlMs: options.sessionIdleTtlMs,
+            maxSize: options.maxHotSessions,
+            isSessionBusy: (id) => this.isSessionBusy(id)
         })
 
         this.store.reconcileInterruptedSessions()
@@ -126,23 +131,38 @@ export class SessionService {
         return this.store.listSessionEvents(sessionId, afterSeq)
     }
 
-    public async delete(sessionId: string): Promise<void> {
+    public async delete(sessionIdRaw: string): Promise<void> {
+        const sessionId = sessionIdRaw.trim()
+        if (this.shuttingDown) {
+            throw new StateConflictError('Runtime is shutting down')
+        }
         if (this.isSessionBusy(sessionId)) {
             throw new StateConflictError(
-                `Session '${sessionId}' cannot be deleted while a turn is active`
+                `Session '${sessionId}' cannot be deleted while a turn or lifecycle operation is active`
             )
         }
         const existing = this.store.getSession(sessionId)
         if (!existing) {
             throw new NotFoundError(`Session '${sessionId}' not found`)
         }
-        this.sessionPool.evict(sessionId)
-        this.streamHub.deleteSession(sessionId)
-        await this.historyStore.delete?.({
-            sessionId,
-            historyRef: existing.history_ref
+
+        let resolveDelete!: () => void
+        const deleteDone = new Promise<void>((res) => {
+            resolveDelete = res
         })
-        this.store.deleteSession(sessionId)
+        this.deletingSessions.set(sessionId, deleteDone)
+        try {
+            this.sessionPool.evict(sessionId)
+            this.streamHub.deleteSession(sessionId)
+            await this.historyStore.delete?.({
+                sessionId,
+                historyRef: existing.history_ref
+            })
+            this.store.deleteSession(sessionId)
+        } finally {
+            this.deletingSessions.delete(sessionId)
+            resolveDelete()
+        }
     }
 
     public async prompt(
@@ -153,10 +173,13 @@ export class SessionService {
         if (!sessionId) {
             throw new InvalidInputError('session_id is required')
         }
+        if (this.shuttingDown) {
+            throw new StateConflictError('Runtime is shutting down')
+        }
 
         if (this.isSessionBusy(sessionId)) {
             throw new StateConflictError(
-                `Session '${sessionId}' already has an active turn; use steer, follow-up, or abort instead`
+                `Session '${sessionId}' already has an active turn or lifecycle operation; use steer, follow-up, or abort instead`
             )
         }
 
@@ -184,7 +207,11 @@ export class SessionService {
         const resolvedConfig = this.resolveTurnConfig(request)
 
         // Synchronously reserve the session slot before any await to prevent TOCTOU races.
-        this.startingSessions.add(sessionId)
+        let resolveStart!: () => void
+        const startDone = new Promise<void>((res) => {
+            resolveStart = res
+        })
+        this.startingSessions.set(sessionId, startDone)
 
         let managed: ManagedPiSession
         try {
@@ -199,36 +226,45 @@ export class SessionService {
                 skills: resolvedConfig.skills,
                 extensions: resolvedConfig.extensions
             })
+            if (this.shuttingDown) {
+                this.sessionPool.evict(sessionId)
+                throw new StateConflictError('Runtime is shutting down')
+            }
             managed = cached.managed
         } catch (err) {
             this.startingSessions.delete(sessionId)
+            resolveStart()
             throw err
         }
 
         const turnId = request.turn_id ?? `turn-${randomUUID().slice(0, 12)}`
         const now = nowIso()
 
-        if (existingSession) {
-            this.store.updateSession(sessionId, {
-                status: 'running',
-                history_ref: managed.historyRef,
-                updated_at: now
-            })
-        } else {
-            this.store.upsertSession({
-                session_id: sessionId,
-                workspace_dir: workspaceDir,
-                title: deriveTitle(request.prompt),
-                status: 'running',
-                last_seq: 0,
-                history_ref: managed.historyRef,
-                created_at: now,
-                updated_at: now
-            })
-        }
+        try {
+            if (existingSession) {
+                this.store.updateSession(sessionId, {
+                    status: 'running',
+                    history_ref: managed.historyRef,
+                    updated_at: now
+                })
+            } else {
+                this.store.upsertSession({
+                    session_id: sessionId,
+                    workspace_dir: workspaceDir,
+                    title: deriveTitle(request.prompt),
+                    status: 'running',
+                    last_seq: 0,
+                    history_ref: managed.historyRef,
+                    created_at: now,
+                    updated_at: now
+                })
+            }
 
-        this.streamHub.beginTurn(sessionId, turnId, managed, existingSession?.last_seq ?? 0)
-        this.startingSessions.delete(sessionId)
+            this.streamHub.beginTurn(sessionId, turnId, managed, existingSession?.last_seq ?? 0)
+        } finally {
+            this.startingSessions.delete(sessionId)
+            resolveStart()
+        }
 
         const startedEvent = this.streamHub.emit(sessionId, turnId, {
             type: 'turn.started',
@@ -288,6 +324,16 @@ export class SessionService {
     }
 
     public async shutdown(): Promise<void> {
+        this.shuttingDown = true
+
+        const inFlightTransitions = [
+            ...this.startingSessions.values(),
+            ...this.deletingSessions.values()
+        ]
+        if (inFlightTransitions.length > 0) {
+            await Promise.allSettled(inFlightTransitions)
+        }
+
         const activeTurns = this.streamHub.listActiveTurns()
         const promises: Promise<void>[] = []
         for (const { turn } of activeTurns) {
@@ -306,7 +352,11 @@ export class SessionService {
     }
 
     private isSessionBusy(sessionId: string): boolean {
-        return this.startingSessions.has(sessionId) || this.streamHub.isBusy(sessionId)
+        return (
+            this.startingSessions.has(sessionId) ||
+            this.deletingSessions.has(sessionId) ||
+            this.streamHub.isBusy(sessionId)
+        )
     }
 
     private requireActiveTurn(sessionId: string) {

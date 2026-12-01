@@ -13,6 +13,7 @@ interface SessionStreamEntry {
     activeTurn: ActiveTurnState | null
     latestTurnEvents: RuntimeEvent[]
     waiters: Set<() => void>
+    activeSubscribers: number
 }
 
 export interface SessionStreamHubOptions {
@@ -64,7 +65,8 @@ export class SessionStreamHub {
                 seq: persistedLastSeq,
                 activeTurn: null,
                 latestTurnEvents: [],
-                waiters: new Set()
+                waiters: new Set(),
+                activeSubscribers: 0
             }
             this.entries.set(sessionId, entry)
         } else {
@@ -135,40 +137,83 @@ export class SessionStreamHub {
     ): AsyncGenerator<RuntimeEvent> {
         let cursor = afterSeq
         const entry = this.entries.get(sessionId)
-
-        // 1. Replay persisted events that precede the in-memory latest-turn buffer.
-        const firstBufferedSeq = entry?.latestTurnEvents[0]?.seq ?? Number.POSITIVE_INFINITY
-        if (cursor < firstBufferedSeq) {
-            const persisted = loadPersistedAfterSeq(cursor)
-            for (const ev of persisted) {
-                if (signal?.aborted) return
-                if (ev.seq >= firstBufferedSeq) break
-                if (ev.seq > cursor) {
-                    cursor = ev.seq
-                    yield ev
-                }
-            }
+        if (entry) {
+            entry.activeSubscribers += 1
         }
 
-        if (!entry) {
-            return
-        }
+        try {
+            // 1. Replay persisted events preceding the in-memory latest-turn buffer.
+            // Re-check buffer start dynamically because a new turn may reset `latestTurnEvents`
+            // while a slow subscriber is suspended at `yield`.
+            while (!signal?.aborted) {
+                const firstBufferedSeq =
+                    entry?.latestTurnEvents[0]?.seq ?? Number.POSITIVE_INFINITY
+                if (cursor >= firstBufferedSeq) break
 
-        // 2. Drain in-memory buffer and stream live events while the active turn runs.
-        while (!signal?.aborted) {
-            for (const ev of entry.latestTurnEvents) {
-                if (signal?.aborted) return
-                if (ev.seq > cursor) {
-                    cursor = ev.seq
-                    yield ev
+                const persisted = loadPersistedAfterSeq(cursor)
+                let yieldedAny = false
+                for (const ev of persisted) {
+                    if (signal?.aborted) return
+                    const currentBufferStart =
+                        entry?.latestTurnEvents[0]?.seq ?? Number.POSITIVE_INFINITY
+                    if (ev.seq >= currentBufferStart) break
+                    if (ev.seq > cursor) {
+                        cursor = ev.seq
+                        yieldedAny = true
+                        yield ev
+                    }
                 }
+                if (!yieldedAny) break
             }
 
-            if (entry.activeTurn === null || !this.entries.has(sessionId)) {
+            if (!entry) {
                 return
             }
 
-            await this.waitForUpdate(entry, signal)
+            // 2. Drain in-memory buffer and stream live events while the active turn runs.
+            while (!signal?.aborted) {
+                // If a new turn replaced latestTurnEvents while this subscriber was paused,
+                // replay any persisted events in the gap before draining the new turn buffer.
+                const bufferStart = entry.latestTurnEvents[0]?.seq ?? Number.POSITIVE_INFINITY
+                if (Number.isFinite(bufferStart) && cursor + 1 < bufferStart) {
+                    for (const ev of loadPersistedAfterSeq(cursor)) {
+                        if (signal?.aborted) return
+                        if (ev.seq >= bufferStart) break
+                        if (ev.seq > cursor) {
+                            cursor = ev.seq
+                            yield ev
+                        }
+                    }
+                }
+
+                const snapshot = entry.latestTurnEvents
+                for (const ev of snapshot) {
+                    if (signal?.aborted) return
+                    if (ev.seq > cursor) {
+                        cursor = ev.seq
+                        yield ev
+                    }
+                }
+
+                // If latestTurnEvents was replaced during iteration (new turn started), loop again
+                // before deciding to exit or sleep.
+                if (entry.latestTurnEvents !== snapshot) {
+                    continue
+                }
+
+                if (entry.activeTurn === null || !this.entries.has(sessionId)) {
+                    return
+                }
+
+                await this.waitForUpdate(entry, signal)
+            }
+        } finally {
+            if (entry) {
+                entry.activeSubscribers = Math.max(0, entry.activeSubscribers - 1)
+                if (entry.activeTurn === null && entry.activeSubscribers === 0) {
+                    this.pruneIdleBuffers()
+                }
+            }
         }
     }
 
@@ -201,7 +246,11 @@ export class SessionStreamHub {
     private pruneIdleBuffers(): void {
         let idleCount = 0
         for (const entry of this.entries.values()) {
-            if (entry.activeTurn === null && entry.waiters.size === 0) {
+            if (
+                entry.activeTurn === null &&
+                entry.activeSubscribers === 0 &&
+                entry.waiters.size === 0
+            ) {
                 idleCount += 1
             }
         }
@@ -210,7 +259,11 @@ export class SessionStreamHub {
         let toRemove = idleCount - this.maxIdleBuffers
         for (const [sessionId, entry] of this.entries) {
             if (toRemove <= 0) break
-            if (entry.activeTurn === null && entry.waiters.size === 0) {
+            if (
+                entry.activeTurn === null &&
+                entry.activeSubscribers === 0 &&
+                entry.waiters.size === 0
+            ) {
                 this.entries.delete(sessionId)
                 toRemove -= 1
             }

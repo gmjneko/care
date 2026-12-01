@@ -29,6 +29,8 @@ export interface HotSessionPoolOptions {
     historyStore: PiSessionHistoryStore
     builtinExtensionFactories?: readonly ExtensionFactory[]
     idleTtlMs?: number
+    maxSize?: number
+    isSessionBusy?: (sessionId: string) => boolean
 }
 
 function hashSecret(value: string | null | undefined): string | null {
@@ -64,6 +66,8 @@ export class HotSessionPool {
     private readonly historyStore: PiSessionHistoryStore
     private readonly builtinExtensionFactories: readonly ExtensionFactory[]
     private readonly idleTtlMs: number
+    private readonly maxSize: number
+    private readonly isSessionBusyFn?: (sessionId: string) => boolean
     private readonly sessions = new Map<string, CachedHotSession>()
 
     constructor(options: HotSessionPoolOptions) {
@@ -71,6 +75,8 @@ export class HotSessionPool {
         this.historyStore = options.historyStore
         this.builtinExtensionFactories = options.builtinExtensionFactories ?? []
         this.idleTtlMs = options.idleTtlMs ?? 15 * 60_000
+        this.maxSize = options.maxSize ?? 32
+        this.isSessionBusyFn = options.isSessionBusy
     }
 
     public async acquire(params: AcquireSessionParams): Promise<CachedHotSession> {
@@ -81,6 +87,9 @@ export class HotSessionPool {
                 clearTimeout(existing.idleTimer)
                 existing.idleTimer = null
             }
+            // Refresh LRU order on cache hit
+            this.sessions.delete(params.sessionId)
+            this.sessions.set(params.sessionId, existing)
             existing.managed.setTurnFlags(params.turnFlags)
             return existing
         }
@@ -117,6 +126,7 @@ export class HotSessionPool {
             idleTimer: null
         }
         this.sessions.set(params.sessionId, cached)
+        this.evictOverflow(params.sessionId)
         return cached
     }
 
@@ -136,6 +146,17 @@ export class HotSessionPool {
             }
         }, this.idleTtlMs)
         cached.idleTimer.unref()
+        this.evictOverflow()
+    }
+
+    private evictOverflow(protectSessionId?: string): void {
+        if (this.maxSize <= 0 || this.sessions.size <= this.maxSize) return
+        for (const sessionId of Array.from(this.sessions.keys())) {
+            if (this.sessions.size <= this.maxSize) break
+            if (sessionId === protectSessionId) continue
+            if (this.isSessionBusyFn?.(sessionId)) continue
+            this.evict(sessionId)
+        }
     }
 
     public evict(sessionId: string): void {

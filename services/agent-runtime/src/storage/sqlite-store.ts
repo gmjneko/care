@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import type { RuntimeEvent, SessionStatus } from '@care/protocol'
 import type { RuntimeStore, SessionRecord, UpsertSessionInput } from './types.ts'
 
@@ -21,14 +21,26 @@ interface EventRow {
 
 export class SqliteRuntimeStore implements RuntimeStore {
     private readonly db: DatabaseSync
+    private readonly insertEventStmt: StatementSync
+    private readonly advanceSessionSeqStmt: StatementSync
 
     constructor(dbPath: string) {
         if (dbPath !== ':memory:') {
             mkdirSync(dirname(dbPath), { recursive: true })
         }
         this.db = new DatabaseSync(dbPath)
-        this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
+        this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;')
         this.ensureSchema()
+        this.insertEventStmt = this.db.prepare(
+            `INSERT OR IGNORE INTO care_session_events (
+                session_id, turn_id, seq, event_json, created_at
+            ) VALUES (?, ?, ?, ?, ?)`
+        )
+        this.advanceSessionSeqStmt = this.db.prepare(
+            `UPDATE care_sessions
+             SET last_seq = MAX(last_seq, ?), updated_at = ?
+             WHERE session_id = ?`
+        )
     }
 
     private ensureSchema(): void {
@@ -161,21 +173,21 @@ export class SqliteRuntimeStore implements RuntimeStore {
 
     public appendEvent(event: RuntimeEvent): void {
         if (event.is_ephemeral) return
-        this.db
-            .prepare(
-                `INSERT OR IGNORE INTO care_session_events (
-                    session_id, turn_id, seq, event_json, created_at
-                ) VALUES (?, ?, ?, ?, ?)`
+        this.db.exec('BEGIN IMMEDIATE')
+        try {
+            this.insertEventStmt.run(
+                event.session_id,
+                event.turn_id,
+                event.seq,
+                JSON.stringify(event),
+                event.timestamp
             )
-            .run(event.session_id, event.turn_id, event.seq, JSON.stringify(event), event.timestamp)
-
-        this.db
-            .prepare(
-                `UPDATE care_sessions
-                 SET last_seq = MAX(last_seq, ?), updated_at = ?
-                 WHERE session_id = ?`
-            )
-            .run(event.seq, event.timestamp, event.session_id)
+            this.advanceSessionSeqStmt.run(event.seq, event.timestamp, event.session_id)
+            this.db.exec('COMMIT')
+        } catch (err) {
+            this.db.exec('ROLLBACK')
+            throw err
+        }
     }
 
     public listSessionEvents(sessionId: string, afterSeq = 0): RuntimeEvent[] {

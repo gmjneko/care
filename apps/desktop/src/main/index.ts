@@ -45,21 +45,37 @@ function createWindow(): void {
   }
 }
 
-app.whenReady().then(() => {
-  electronApp.setAppUserModelId('com.care.desktop')
+const gotSingleInstanceLock = app.requestSingleInstanceLock()
 
-  app.on('browser-window-created', (_, window) => {
-    optimizer.watchWindowShortcuts(window)
+if (!gotSingleInstanceLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    const existing = BrowserWindow.getAllWindows()[0]
+    if (existing) {
+      if (existing.isMinimized()) existing.restore()
+      existing.focus()
+    } else if (app.isReady()) {
+      createWindow()
+    }
   })
 
-  registerIpcHandlers(sidecar)
-  void sidecar.ensureStarted()
-  createWindow()
+  app.whenReady().then(() => {
+    electronApp.setAppUserModelId('com.care.desktop')
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    app.on('browser-window-created', (_, window) => {
+      optimizer.watchWindowShortcuts(window)
+    })
+
+    registerIpcHandlers(sidecar)
+    void sidecar.ensureStarted()
+    createWindow()
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    })
   })
-})
+}
 
 let isQuitting = false
 app.on('before-quit', (event) => {
