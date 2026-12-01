@@ -594,4 +594,111 @@ describe('useSessionStore multi-session concurrency', () => {
     await vi.advanceTimersByTimeAsync(10_000)
     expect(listCalls).toBe(2)
   })
+
+  it('replays prior ephemeral text deltas when switching back to a streaming session even after mid-turn persisted events', async () => {
+    const streamAConnected = createDeferred<void>()
+    let streamAChannel: SseChannel | null = null
+    let receivedLastEventId: string | null = null
+
+    // Turn 1 completed (seq 1..2); Turn 2 is actively streaming Markdown (seq 3..7)
+    // where a mid-turn persisted event (e.g. non-blocking notify / usage / retry) landed at seq 6.
+    const persistedEvents: RuntimeEvent[] = [
+      makeEvent('sess-a', 1, { type: 'turn.started', prompt: 'Turn 1' }, 'turn-1'),
+      makeEvent(
+        'sess-a',
+        2,
+        {
+          type: 'turn.completed',
+          status: 'completed',
+          final_text: 'Turn 1 done',
+          usage: null,
+          failure: null
+        },
+        'turn-1'
+      ),
+      makeEvent('sess-a', 3, { type: 'turn.started', prompt: 'Write TS snippet' }, 'turn-2'),
+      makeEvent(
+        'sess-a',
+        6,
+        {
+          type: 'interaction.request',
+          request_id: 'notify-1',
+          kind: 'notify',
+          blocking: false,
+          title: null,
+          message: 'checkpoint',
+          tool_call_id: null,
+          tool_name: null,
+          arguments: null,
+          input_mode: null,
+          options: []
+        },
+        'turn-2'
+      )
+    ]
+
+    const inMemoryTurn2Buffer: RuntimeEvent[] = [
+      persistedEvents[2], // seq 3: turn.started
+      makeEvent('sess-a', 4, { type: 'text.delta', delta: '```ts\n', content_index: 0 }, 'turn-2'),
+      makeEvent(
+        'sess-a',
+        5,
+        { type: 'text.delta', delta: 'const a = 1\n', content_index: 0 },
+        'turn-2'
+      ),
+      persistedEvents[3] // seq 6: persisted mid-turn event
+    ]
+
+    const sessionA = makeSummary('sess-a', { status: 'running', last_seq: 6 })
+
+    installFakeRuntimeFetch((method, url, init) => {
+      if (method === 'GET' && url.pathname === '/sessions/sess-a') {
+        return jsonResponse(sessionA)
+      }
+      if (method === 'GET' && url.pathname === '/sessions/sess-a/events') {
+        return jsonResponse(persistedEvents)
+      }
+      if (method === 'GET' && url.pathname === '/sessions/sess-a/stream') {
+        const headers = new Headers(init?.headers)
+        receivedLastEventId = headers.get('Last-Event-ID')
+        const afterSeq = receivedLastEventId ? Number(receivedLastEventId) : 0
+        streamAChannel = createSseChannel(init?.signal)
+        for (const ev of inMemoryTurn2Buffer) {
+          if (ev.seq > afterSeq) {
+            streamAChannel.push(ev)
+          }
+        }
+        streamAConnected.resolve()
+        return streamAChannel.response
+      }
+      return jsonResponse({}, 404)
+    })
+
+    // User switches back to streaming session A
+    await useSessionStore.getState().openSession(sessionA)
+    await streamAConnected.promise
+
+    // Must resume from just before Turn 2's turn.started (seq 2), NOT from seq 6
+    expect(receivedLastEventId).toBe('2')
+
+    // Subsequent live delta arrives after re-attaching
+    streamAChannel!.push(
+      makeEvent(
+        'sess-a',
+        7,
+        { type: 'text.delta', delta: 'const b = 2\n```', content_index: 0 },
+        'turn-2'
+      )
+    )
+
+    await waitForCondition(() => useSessionStore.getState().events.some((e) => e.seq === 7))
+
+    const timeline = projectEventsToTimeline(useSessionStore.getState().events)
+    const turn2 = timeline.turns.find((t) => t.turnId === 'turn-2')
+    const textItem = turn2?.items.find((i) => i.kind === 'text')
+    expect(textItem?.kind === 'text' ? textItem.text : '').toBe(
+      '```ts\nconst a = 1\nconst b = 2\n```'
+    )
+    streamAChannel!.close()
+  })
 })

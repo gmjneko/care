@@ -101,6 +101,16 @@ function extractUsage(raw: unknown): TokenUsage | null {
     }
 }
 
+function usageEquals(a: TokenUsage | null, b: TokenUsage): boolean {
+    return (
+        a !== null &&
+        a.input_tokens === b.input_tokens &&
+        a.output_tokens === b.output_tokens &&
+        a.cached_input_tokens === b.cached_input_tokens &&
+        a.total_tokens === b.total_tokens
+    )
+}
+
 function extractContentParts(content: unknown): { text: string; thinking: string | null } {
     if (typeof content === 'string') {
         return { text: content, thinking: null }
@@ -222,7 +232,7 @@ export class PiEventNormalizer {
                 }
                 const msg = event.message as unknown as Record<string, unknown> | undefined
                 const usage = extractUsage(msg?.usage)
-                if (usage) {
+                if (usage && !usageEquals(this.latestUsage, usage)) {
                     this.latestUsage = usage
                     out.push({ type: 'usage.updated', usage })
                 }

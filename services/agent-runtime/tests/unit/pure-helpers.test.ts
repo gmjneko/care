@@ -1,5 +1,10 @@
+import { isEphemeralEventType } from '@care/protocol'
 import { describe, expect, it } from 'vitest'
-import { classifyFailure, computeIncrementalChunk } from '../../src/pi/event-bridge.ts'
+import {
+    classifyFailure,
+    computeIncrementalChunk,
+    PiEventNormalizer
+} from '../../src/pi/event-bridge.ts'
 import { redactSensitiveText } from '../../src/redaction.ts'
 
 describe('pure helpers failure modes', () => {
@@ -37,5 +42,35 @@ describe('pure helpers failure modes', () => {
         const perm = classifyFailure('401 Invalid API key')
         expect(perm.failure_class).toBe('permission_error')
         expect(perm.retryable).toBe(false)
+    })
+
+    it('marks usage.updated as ephemeral and deduplicates identical streaming usage snapshots', () => {
+        expect(isEphemeralEventType('usage.updated')).toBe(true)
+
+        const normalizer = new PiEventNormalizer()
+        const sharedUsage = { input: 100, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 100 }
+
+        const first = normalizer.process({
+            type: 'message_update',
+            assistantMessageEvent: { type: 'text_delta', delta: 'Hello', contentIndex: 0 },
+            message: { role: 'assistant', usage: sharedUsage }
+        } as never)
+        const second = normalizer.process({
+            type: 'message_update',
+            assistantMessageEvent: { type: 'text_delta', delta: ' world', contentIndex: 0 },
+            message: { role: 'assistant', usage: sharedUsage }
+        } as never)
+        const third = normalizer.process({
+            type: 'message_update',
+            assistantMessageEvent: { type: 'text_delta', delta: '!', contentIndex: 0 },
+            message: {
+                role: 'assistant',
+                usage: { input: 100, output: 12, cacheRead: 0, cacheWrite: 0, totalTokens: 112 }
+            }
+        } as never)
+
+        expect(first.map((p) => p.type)).toEqual(['text.delta', 'usage.updated'])
+        expect(second.map((p) => p.type)).toEqual(['text.delta'])
+        expect(third.map((p) => p.type)).toEqual(['text.delta', 'usage.updated'])
     })
 })

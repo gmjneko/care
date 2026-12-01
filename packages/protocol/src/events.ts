@@ -179,7 +179,8 @@ export type RuntimeEventPayload = z.infer<typeof RuntimeEventPayloadSchema>
 export const EPHEMERAL_EVENT_TYPES = new Set<RuntimeEventPayload['type']>([
     'text.delta',
     'thinking.delta',
-    'tool.output_delta'
+    'tool.output_delta',
+    'usage.updated'
 ])
 
 export const TERMINAL_EVENT_TYPES = new Set<RuntimeEventPayload['type']>([

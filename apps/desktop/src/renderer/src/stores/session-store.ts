@@ -61,6 +61,25 @@ function upsertSessionSummary(
   return next
 }
 
+/**
+ * Resolve the SSE resume cursor for an active session whose persisted events were just
+ * fetched from SQLite. Rewinding to just before the unfinished turn's `turn.started`
+ * lets the runtime replay all buffered ephemeral deltas (`text.delta`, `thinking.delta`,
+ * `tool.output_delta`) even when persisted events occurred mid-turn.
+ */
+function resolveActiveStreamAfterSeq(events: readonly RuntimeEvent[]): number {
+  const completedTurnIds = new Set<string>()
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]
+    if (ev.payload.type === 'turn.completed' || ev.payload.type === 'runtime.error') {
+      completedTurnIds.add(ev.turn_id)
+    } else if (ev.payload.type === 'turn.started' && !completedTurnIds.has(ev.turn_id)) {
+      return Math.max(0, ev.seq - 1)
+    }
+  }
+  return events.length > 0 ? events[events.length - 1].seq : 0
+}
+
 function scheduleFrame(cb: () => void): FrameHandle {
   if (typeof globalThis.requestAnimationFrame === 'function') {
     return globalThis.requestAnimationFrame(cb)
@@ -130,7 +149,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
   }
 
   const flushBufferedEvents = (epoch: number, sessionId: string): void => {
-    frameHandle = null
+    if (frameHandle !== null) {
+      cancelFrame(frameHandle)
+      frameHandle = null
+    }
     if (pendingBufferEpoch !== epoch || !isCurrentView(epoch, sessionId)) {
       if (pendingBufferEpoch === epoch) {
         pendingEventsBuffer = []
@@ -327,7 +349,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
         }))
 
         if (active) {
-          attachSessionStream(session.session_id, epoch, lastSeq)
+          attachSessionStream(session.session_id, epoch, resolveActiveStreamAfterSeq(events))
         } else {
           syncBackgroundPolling()
         }
