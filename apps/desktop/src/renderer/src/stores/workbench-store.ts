@@ -78,9 +78,9 @@ interface WorkbenchStoreState {
 
   savedWorkspaces: string[]
   selectedWorkspaceDir: string | null
-  selectedWorkflowId: string | null
   selectedProfile: string | null
   selectedThinkingLevel: ThinkingLevel | null
+  approvalEnabled: boolean
 
   setActivePage: (pageId: string) => void
   toggleSidebar: () => void
@@ -98,9 +98,9 @@ interface WorkbenchStoreState {
 
   addWorkspace: (dir: string) => void
   setSelectedWorkspace: (dir: string | null) => void
-  setSelectedWorkflow: (workflowId: string) => void
   setSelectedProfile: (profile: string | null) => void
   setSelectedThinkingLevel: (level: ThinkingLevel | null) => void
+  setApprovalEnabled: (enabled: boolean) => void
 }
 
 export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
@@ -127,9 +127,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 
   savedWorkspaces: loadSavedWorkspaces(),
   selectedWorkspaceDir: loadLastWorkspace(),
-  selectedWorkflowId: null,
   selectedProfile: null,
   selectedThinkingLevel: null,
+  approvalEnabled: false,
 
   setActivePage: (pageId) => set({ activePageId: pageId, inspectorDetail: null }),
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
@@ -192,7 +192,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     set({ selectedWorkspaceDir: dir })
   },
 
-  setSelectedWorkflow: (workflowId) => set({ selectedWorkflowId: workflowId }),
   setSelectedProfile: (profile) => set({ selectedProfile: profile }),
-  setSelectedThinkingLevel: (level) => set({ selectedThinkingLevel: level })
+  setSelectedThinkingLevel: (level) => set({ selectedThinkingLevel: level }),
+  setApprovalEnabled: (approvalEnabled) => set({ approvalEnabled })
 }))

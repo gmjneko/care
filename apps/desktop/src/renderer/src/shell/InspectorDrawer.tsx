@@ -29,9 +29,8 @@ export function InspectorDrawer(): React.JSX.Element | null {
   const closeInspectorDetail = useWorkbenchStore((s) => s.closeInspectorDetail)
   const setInspectorMode = useWorkbenchStore((s) => s.setInspectorMode)
 
-  const activeThreadId = useSessionStore((s) => s.activeThreadId)
+  const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const activeWorkspaceDir = useSessionStore((s) => s.activeWorkspaceDir)
-  const activeWorkflowId = useSessionStore((s) => s.activeWorkflowId)
 
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({})
   const [resizingPanel, setResizingPanel] = useState(false)
@@ -39,16 +38,15 @@ export function InspectorDrawer(): React.JSX.Element | null {
   const ctx: WorkbenchContext = useMemo(
     () => ({
       mode: 'local',
-      activeThreadId,
-      activeWorkspaceDir,
-      activeWorkflowId
+      activeSessionId,
+      activeWorkspaceDir
     }),
-    [activeThreadId, activeWorkspaceDir, activeWorkflowId]
+    [activeSessionId, activeWorkspaceDir]
   )
 
   const widgets = useMemo(() => getVisibleInspectorWidgets(ctx), [ctx])
 
-  if (!activeThreadId) {
+  if (!activeSessionId) {
     return null
   }
 
@@ -63,9 +61,8 @@ export function InspectorDrawer(): React.JSX.Element | null {
       {widgets.map((widget) => {
         const isOpen = openSections[widget.id] ?? widget.defaultOpen ?? true
         const badge = widget.headerBadge?.({
-          threadId: activeThreadId,
-          workspaceDir: activeWorkspaceDir,
-          workflowId: activeWorkflowId
+          sessionId: activeSessionId,
+          workspaceDir: activeWorkspaceDir
         })
         const WidgetComponent = widget.Component
         return (
@@ -94,9 +91,8 @@ export function InspectorDrawer(): React.JSX.Element | null {
             <Collapsible.Content className="care-collapsible">
               <div className="pt-2">
                 <WidgetComponent
-                  threadId={activeThreadId}
+                  sessionId={activeSessionId}
                   workspaceDir={activeWorkspaceDir}
-                  workflowId={activeWorkflowId}
                   openDetail={openInspectorDetail}
                   closeDetail={closeInspectorDetail}
                 />

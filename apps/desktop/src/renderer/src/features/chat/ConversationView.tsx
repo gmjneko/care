@@ -11,7 +11,6 @@ import {
 } from 'lucide-react'
 import {
   formatDurationZh,
-  formatStageLabel,
   projectEventsToTimeline,
   type ProjectedTurn,
   type ProjectedTurnItem
@@ -24,43 +23,15 @@ import { ComposerCard } from './ComposerCard'
 import { InteractionBanner } from './InteractionBanner'
 import { ActivityCluster, type ActivityStep } from './ToolGroupSummary'
 
-type NonStageItem = Exclude<ProjectedTurnItem, { kind: 'stage' }>
-
 type GroupedRenderBlock =
   | { id: string; kind: 'activity'; steps: ActivityStep[] }
-  | Extract<NonStageItem, { kind: 'text' | 'notice' }>
-
-interface StageSegment {
-  id: string
-  stage: Extract<ProjectedTurnItem, { kind: 'stage' }> | null
-  items: NonStageItem[]
-}
-
-function splitByStage(items: ProjectedTurnItem[]): StageSegment[] {
-  const segments: StageSegment[] = []
-  let current: StageSegment | null = null
-
-  for (const item of items) {
-    if (item.kind === 'stage') {
-      current = { id: item.id, stage: item, items: [] }
-      segments.push(current)
-    } else {
-      if (!current) {
-        current = { id: 'default', stage: null, items: [] }
-        segments.push(current)
-      }
-      current.items.push(item)
-    }
-  }
-
-  return segments
-}
+  | Extract<ProjectedTurnItem, { kind: 'text' | 'notice' }>
 
 /**
  * Merge consecutive silent thinking + tool_group steps into a single collapsible ActivityCluster,
  * while preserving exact chronological interleaving around visible narration texts and notices.
  */
-function groupConsecutiveActivity(items: NonStageItem[]): GroupedRenderBlock[] {
+function groupConsecutiveActivity(items: ProjectedTurnItem[]): GroupedRenderBlock[] {
   const blocks: GroupedRenderBlock[] = []
   for (const item of items) {
     if (item.kind === 'thinking' || item.kind === 'tool_group') {
@@ -77,23 +48,7 @@ function groupConsecutiveActivity(items: NonStageItem[]): GroupedRenderBlock[] {
   return blocks
 }
 
-function StageDivider({
-  stage
-}: {
-  stage: Extract<ProjectedTurnItem, { kind: 'stage' }>
-}): React.JSX.Element {
-  return (
-    <div className="flex items-center gap-3 py-1 select-none">
-      <div className="h-px flex-1 bg-[var(--border-hairline)]" />
-      <span className="text-caption font-medium text-[var(--text-muted)]">
-        {formatStageLabel(stage.nodeId, stage.role)}
-      </span>
-      <div className="h-px flex-1 bg-[var(--border-hairline)]" />
-    </div>
-  )
-}
-
-function TurnItemList({ items }: { items: NonStageItem[] }): React.JSX.Element {
+function TurnItemList({ items }: { items: ProjectedTurnItem[] }): React.JSX.Element {
   const blocks = useMemo(() => groupConsecutiveActivity(items), [items])
 
   return (
@@ -249,51 +204,6 @@ function ReplyActionBar({ content }: { content: string }): React.JSX.Element {
   )
 }
 
-function StageSegmentView({
-  segment,
-  isRunning,
-  durationMs
-}: {
-  segment: StageSegment
-  isRunning: boolean
-  durationMs: number | null
-}): React.JSX.Element {
-  const [processOpen, setProcessOpen] = useState(false)
-  const lastItem = segment.items[segment.items.length - 1]
-  const finalItem = !isRunning && lastItem?.kind === 'text' ? lastItem : null
-
-  const durationText = formatDurationZh(durationMs)
-  const collapsedLabel = durationText ? `用时 ${durationText}` : '执行过程'
-
-  return (
-    <div className="space-y-3">
-      {segment.stage && <StageDivider stage={segment.stage} />}
-
-      {finalItem && segment.items.length > 1 && (
-        <Collapsible.Root
-          open={processOpen}
-          onOpenChange={setProcessOpen}
-          className="border-b border-[var(--border-hairline)] pb-3"
-        >
-          <Collapsible.Trigger className="inline-flex items-center gap-1 rounded-lg py-0.5 text-body text-[var(--text-muted)] transition-colors hover:text-[var(--text-secondary)]">
-            <span>{collapsedLabel}</span>
-            <ChevronRight className={cn('care-chevron h-4 w-4', processOpen && 'rotate-90')} />
-          </Collapsible.Trigger>
-          <Collapsible.Content className="care-collapsible">
-            <div className="pt-3">
-              <TurnItemList items={segment.items.slice(0, -1)} />
-            </div>
-          </Collapsible.Content>
-        </Collapsible.Root>
-      )}
-
-      {/* Keep the keyed reply in the same list when the preceding process folds away. */}
-      {segment.items.length > 0 && <TurnItemList items={finalItem ? [finalItem] : segment.items} />}
-      {finalItem && <ReplyActionBar content={finalItem.text} />}
-    </div>
-  )
-}
-
 const TurnItem = memo(function TurnItem({
   turn,
   canEditUserMessage
@@ -301,12 +211,16 @@ const TurnItem = memo(function TurnItem({
   turn: ProjectedTurn
   canEditUserMessage: boolean
 }): React.JSX.Element {
+  const [processOpen, setProcessOpen] = useState(false)
   const isRunning = turn.status === 'running'
-  const segments = useMemo(() => splitByStage(turn.items), [turn.items])
+  const lastItem = turn.items[turn.items.length - 1]
+  const finalItem = !isRunning && lastItem?.kind === 'text' ? lastItem : null
+
+  const durationText = formatDurationZh(turn.durationMs)
+  const collapsedLabel = durationText ? `用时 ${durationText}` : '执行过程'
 
   return (
     <div className="space-y-2">
-      {/* Right-aligned soft user message bubble with hover actions */}
       {turn.userText && (
         <UserMessageBubble
           text={turn.userText}
@@ -315,18 +229,28 @@ const TurnItem = memo(function TurnItem({
         />
       )}
 
-      {/* Assistant turn output */}
-      <div className="space-y-4">
-        {segments.map((segment, idx) => (
-          <StageSegmentView
-            key={segment.id}
-            segment={segment}
-            isRunning={isRunning && idx === segments.length - 1}
-            durationMs={segments.length === 1 ? turn.durationMs : null}
-          />
-        ))}
+      <div className="space-y-3">
+        {finalItem && turn.items.length > 1 && (
+          <Collapsible.Root
+            open={processOpen}
+            onOpenChange={setProcessOpen}
+            className="border-b border-[var(--border-hairline)] pb-3"
+          >
+            <Collapsible.Trigger className="inline-flex items-center gap-1 rounded-lg py-0.5 text-body text-[var(--text-muted)] transition-colors hover:text-[var(--text-secondary)]">
+              <span>{collapsedLabel}</span>
+              <ChevronRight className={cn('care-chevron h-4 w-4', processOpen && 'rotate-90')} />
+            </Collapsible.Trigger>
+            <Collapsible.Content className="care-collapsible">
+              <div className="pt-3">
+                <TurnItemList items={turn.items.slice(0, -1)} />
+              </div>
+            </Collapsible.Content>
+          </Collapsible.Root>
+        )}
 
-        {/* Failure / RuntimeError block */}
+        {turn.items.length > 0 && <TurnItemList items={finalItem ? [finalItem] : turn.items} />}
+        {finalItem && <ReplyActionBar content={finalItem.text} />}
+
         {(turn.failure || turn.runtimeError) && (
           <div className="flex items-start gap-2 rounded-xl border border-[#f2c6c6] bg-[#fff5f5] px-3.5 py-2.5 text-ui text-[var(--status-danger)]">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -344,27 +268,17 @@ const TurnItem = memo(function TurnItem({
 })
 
 export function ConversationView(): React.JSX.Element {
-  const activeThreadId = useSessionStore((s) => s.activeThreadId)
+  const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const events = useSessionStore((s) => s.events)
   const activeRunId = useSessionStore((s) => s.activeRunId)
-  const threadState = useSessionStore((s) => s.threadState)
   const loadingSession = useSessionStore((s) => s.loadingSession)
   const error = useSessionStore((s) => s.error)
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
-  const positionedThreadRef = useRef<string | null>(null)
+  const positionedSessionRef = useRef<string | null>(null)
   const timeline = useMemo(() => projectEventsToTimeline(events), [events])
 
   const isRunning = Boolean(activeRunId) || timeline.isRunning
-  const isResumable =
-    !isRunning && (threadState ? threadState.resumable : timeline.workflowInterrupts.length > 0)
-  const pendingInterrupts = !isResumable
-    ? []
-    : threadState
-      ? threadState.interrupts
-      : timeline.workflowInterrupts
-  const isAwaitingInput =
-    isResumable && pendingInterrupts.some((item) => item.kind === 'awaiting_input')
 
   const lastUserTurnId = useMemo(() => {
     for (let i = timeline.turns.length - 1; i >= 0; i--) {
@@ -373,28 +287,26 @@ export function ConversationView(): React.JSX.Element {
     return null
   }, [timeline.turns])
 
-  // Instant bottom-snap before paint on thread switch; smooth follow only for live updates near bottom.
   useLayoutEffect(() => {
     const el = scrollContainerRef.current
     if (!el) return
     if (loadingSession) {
-      positionedThreadRef.current = null
+      positionedSessionRef.current = null
       return
     }
-    if (positionedThreadRef.current !== activeThreadId) {
+    if (positionedSessionRef.current !== activeSessionId) {
       el.scrollTop = el.scrollHeight
-      positionedThreadRef.current = activeThreadId
+      positionedSessionRef.current = activeSessionId
       return
     }
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
     if (distanceFromBottom < 180) {
       el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
     }
-  }, [activeThreadId, loadingSession, events.length, pendingInterrupts.length])
+  }, [activeSessionId, loadingSession, events.length, timeline.liveInteractions.length])
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* Scrollable conversation stream (symmetric scrollbar gutters keep 0px alignment with composer) */}
       <ScrollArea
         ref={scrollContainerRef}
         className="flex-1 px-6 [scrollbar-gutter:stable_both-edges]"
@@ -424,19 +336,10 @@ export function ConversationView(): React.JSX.Element {
         <div className="h-4" />
       </ScrollArea>
 
-      {/* Floating bottom composer / unified HITL interaction dock */}
       <div className="shrink-0 px-[30px] pb-3 pt-1">
         <div className="mx-auto max-w-[760px]">
-          <InteractionBanner
-            liveInteractions={timeline.liveInteractions}
-            pendingInterrupts={pendingInterrupts}
-            resumable={isResumable}
-          >
-            <ComposerCard
-              isRunning={isRunning}
-              isAwaitingInput={isAwaitingInput}
-              latestUsage={timeline.latestUsage}
-            />
+          <InteractionBanner liveInteractions={timeline.liveInteractions}>
+            <ComposerCard isRunning={isRunning} latestUsage={timeline.latestUsage} />
           </InteractionBanner>
           <div className="mt-1.5 text-center text-caption text-[var(--text-muted)]">
             内容由 AI 生成，请注意核实

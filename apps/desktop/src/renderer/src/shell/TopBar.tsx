@@ -6,11 +6,9 @@ import {
   Laptop,
   PanelLeft,
   PanelRight,
-  Terminal,
-  Workflow
+  Terminal
 } from 'lucide-react'
 import type { ExternalAppKind } from '@shared/ipc-contracts'
-import { formatWorkflowLabel } from '@renderer/sdk/event-projection'
 import { cn } from '@renderer/ui/cn'
 import { MenuContent, MenuItem } from '@renderer/ui/Menu'
 import { useSessionStore } from '@renderer/stores/session-store'
@@ -52,17 +50,15 @@ export function TopBar(): React.JSX.Element {
   const activePageId = useWorkbenchStore((s) => s.activePageId)
   const selectedWorkspaceDir = useWorkbenchStore((s) => s.selectedWorkspaceDir)
 
-  const activeThreadId = useSessionStore((s) => s.activeThreadId)
+  const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const activeWorkspaceDir = useSessionStore((s) => s.activeWorkspaceDir)
-  const activeWorkflowId = useSessionStore((s) => s.activeWorkflowId)
-  const threads = useSessionStore((s) => s.threads)
+  const sessions = useSessionStore((s) => s.sessions)
 
-  const activeThread = threads.find((t) => t.thread_id === activeThreadId) ?? null
+  const activeSession = sessions.find((s) => s.session_id === activeSessionId) ?? null
   const activePage = pageRegistry.get(activePageId)
   const workspaceDir = activeWorkspaceDir || selectedWorkspaceDir
-  const workflowId = activeWorkflowId || activeThread?.workflow_id || null
   const isMac = window.careDesktop?.platform === 'darwin'
-  const showChatHeader = activePageId === 'chat' && Boolean(activeThreadId)
+  const showChatHeader = activePageId === 'chat' && Boolean(activeSessionId)
 
   const handleOpenExternal = (app: ExternalAppKind): void => {
     if (!workspaceDir) return
@@ -93,18 +89,12 @@ export function TopBar(): React.JSX.Element {
         {showChatHeader ? (
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate text-ui font-medium text-[var(--text-primary)]">
-              {activeThread?.title || '新任务'}
+              {activeSession?.title || '新任务'}
             </span>
             <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-caption text-[var(--text-secondary)]">
               <Laptop className="h-3 w-3" strokeWidth={1.7} />
               本地
             </span>
-            {workflowId && workflowId !== 'single_agent' && (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-caption text-[var(--text-secondary)]">
-                <Workflow className="h-3 w-3" strokeWidth={1.7} />
-                {formatWorkflowLabel(workflowId)}
-              </span>
-            )}
           </div>
         ) : activePageId !== 'chat' && activePage ? (
           <div className="flex items-center gap-2 text-ui font-medium text-[var(--text-primary)]">
@@ -149,7 +139,7 @@ export function TopBar(): React.JSX.Element {
           </DropdownMenu.Root>
         )}
 
-        {activePageId === 'chat' && Boolean(activeThreadId) && (
+        {activePageId === 'chat' && Boolean(activeSessionId) && (
           <div className="flex items-center gap-1">
             <button
               type="button"

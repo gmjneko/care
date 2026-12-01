@@ -1,8 +1,12 @@
 packages:
   - "apps/*"
   - "packages/*"
+  - "services/*"
 
 allowBuilds:
   electron: true
   electron-winstaller: true
   esbuild: true
+  "@google/genai": false
+  koffi: false
+  protobufjs: false

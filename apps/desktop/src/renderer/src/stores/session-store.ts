@@ -1,40 +1,29 @@
 import { create } from 'zustand'
 import { mergeCanonicalEvents } from '@renderer/sdk/event-projection'
-import type {
-  InteractionResponse,
-  RuntimeEvent,
-  ThreadState,
-  ThreadSummary
-} from '@renderer/sdk/runtime-types'
-import { resolveWorkflowId, useRuntimeStore } from './runtime-store'
+import type { InteractionResponse, RuntimeEvent, SessionSummary } from '@renderer/sdk/runtime-types'
+import { useRuntimeStore } from './runtime-store'
 import { useWorkbenchStore } from './workbench-store'
 
 interface SessionStoreState {
-  threads: ThreadSummary[]
-  loadingThreads: boolean
+  sessions: SessionSummary[]
+  loadingSessions: boolean
 
-  activeThreadId: string | null
-  activeWorkflowId: string | null
+  activeSessionId: string | null
   activeWorkspaceDir: string | null
   activeRunId: string | null
-  threadState: ThreadState | null
   events: RuntimeEvent[]
   loadingSession: boolean
   submitting: boolean
   error: string | null
 
-  refreshThreads: () => Promise<void>
+  refreshSessions: () => Promise<void>
   startNewTask: () => void
-  openThread: (thread: ThreadSummary) => Promise<void>
+  openSession: (session: SessionSummary) => Promise<void>
   submitPrompt: (prompt: string) => Promise<void>
   sendFollowUp: (message: string) => Promise<void>
   sendSteer: (message: string) => Promise<void>
   abortActiveRun: () => Promise<void>
-  suspendActiveRun: () => Promise<void>
-  resumeWithPrompt: (prompt: string) => Promise<void>
-  completeAwaitingNode: () => Promise<void>
-  respondInteraction: (response: InteractionResponse, nodeId?: string) => Promise<void>
-  discardActiveThread: () => Promise<void>
+  respondInteraction: (response: InteractionResponse) => Promise<void>
   clearError: () => void
 }
 
@@ -51,8 +40,8 @@ function cancelActiveStream(): void {
   rafScheduled = false
 }
 
-function createThreadId(): string {
-  return `thread-${crypto.randomUUID().slice(0, 12)}`
+function createSessionId(): string {
+  return `sess-${crypto.randomUUID().slice(0, 12)}`
 }
 
 export const useSessionStore = create<SessionStoreState>((set, get) => {
@@ -76,63 +65,53 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
     }
   }
 
-  const attachRunStream = (
-    runId: string,
-    threadId: string,
-    workflowId: string,
-    afterSeq = 0
-  ): void => {
+  const attachRunStream = (runId: string, sessionId: string, afterSeq = 0): void => {
     cancelActiveStream()
     const client = useRuntimeStore.getState().client
     if (!client) return
 
     const controller = new AbortController()
     activeAbortController = controller
-    set({ activeRunId: runId, threadState: null, error: null })
+    set({ activeRunId: runId, error: null })
 
     void client.streamRunEvents(runId, {
       afterSeq,
       signal: controller.signal,
       onEvent: (ev) => {
-        if (get().activeThreadId !== threadId) return
+        if (get().activeSessionId !== sessionId) return
         enqueueEvent(ev)
       },
       onError: (err) => {
-        if (get().activeThreadId !== threadId) return
+        if (get().activeSessionId !== sessionId) return
         flushBufferedEvents()
         set({ error: err.message, activeRunId: null })
-        void get().refreshThreads()
+        void get().refreshSessions()
       },
       onDone: async () => {
-        if (get().activeThreadId !== threadId) return
+        if (get().activeSessionId !== sessionId) return
         flushBufferedEvents()
         try {
-          const state = await client.getThreadState(workflowId, threadId)
-          if (get().activeThreadId === threadId) {
-            set({
-              threadState: state,
-              activeRunId: state.active_run_id
-            })
+          const latest = await client.getSession(sessionId)
+          if (get().activeSessionId === sessionId) {
+            set({ activeRunId: latest.active_run_id })
           }
         } catch {
-          if (get().activeThreadId === threadId) {
+          if (get().activeSessionId === sessionId) {
             set({ activeRunId: null })
           }
         }
-        await get().refreshThreads()
+        await get().refreshSessions()
       }
     })
   }
 
   return {
-    threads: [],
-    loadingThreads: false,
+    sessions: [],
+    loadingSessions: false,
 
-    activeThreadId: null,
-    activeWorkflowId: null,
+    activeSessionId: null,
     activeWorkspaceDir: null,
     activeRunId: null,
-    threadState: null,
     events: [],
     loadingSession: false,
     submitting: false,
@@ -140,22 +119,22 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
 
     clearError: () => set({ error: null }),
 
-    refreshThreads: async () => {
+    refreshSessions: async () => {
       const client = useRuntimeStore.getState().client
       if (!client) return
-      set({ loadingThreads: true })
+      set({ loadingSessions: true })
       try {
-        const threads = await client.listThreads({ limit: 100 })
-        set({ threads, loadingThreads: false })
+        const sessions = await client.listSessions({ limit: 100 })
+        set({ sessions, loadingSessions: false })
         const wb = useWorkbenchStore.getState()
-        for (const t of threads) {
-          if (t.workspace_dir && !wb.savedWorkspaces.includes(t.workspace_dir)) {
-            wb.addWorkspace(t.workspace_dir)
+        for (const s of sessions) {
+          if (s.workspace_dir && !wb.savedWorkspaces.includes(s.workspace_dir)) {
+            wb.addWorkspace(s.workspace_dir)
           }
         }
       } catch (err) {
         set({
-          loadingThreads: false,
+          loadingSessions: false,
           error: err instanceof Error ? err.message : String(err)
         })
       }
@@ -165,55 +144,50 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
       cancelActiveStream()
       useWorkbenchStore.getState().setActivePage('chat')
       set({
-        activeThreadId: null,
-        activeWorkflowId: null,
+        activeSessionId: null,
         activeWorkspaceDir: null,
         activeRunId: null,
-        threadState: null,
         events: [],
         error: null
       })
     },
 
-    openThread: async (thread) => {
+    openSession: async (session) => {
       const client = useRuntimeStore.getState().client
       if (!client) return
       cancelActiveStream()
       const wb = useWorkbenchStore.getState()
       wb.setActivePage('chat')
-      wb.setSelectedWorkspace(thread.workspace_dir)
+      wb.setSelectedWorkspace(session.workspace_dir)
 
       set({
-        activeThreadId: thread.thread_id,
-        activeWorkflowId: thread.workflow_id,
-        activeWorkspaceDir: thread.workspace_dir,
-        activeRunId: thread.active_run_id,
+        activeSessionId: session.session_id,
+        activeWorkspaceDir: session.workspace_dir,
+        activeRunId: session.active_run_id,
         loadingSession: true,
         events: [],
-        threadState: null,
         error: null
       })
 
       try {
-        const [events, state] = await Promise.all([
-          client.getThreadEvents(thread.thread_id),
-          client.getThreadState(thread.workflow_id, thread.thread_id)
+        const [events, latest] = await Promise.all([
+          client.getSessionEvents(session.session_id),
+          client.getSession(session.session_id)
         ])
-        if (get().activeThreadId !== thread.thread_id) return
+        if (get().activeSessionId !== session.session_id) return
         set({
           events,
-          threadState: state,
-          activeRunId: state.active_run_id,
+          activeRunId: latest.active_run_id,
           loadingSession: false
         })
 
-        if (state.active_run_id) {
-          const runEvents = events.filter((e) => e.run_id === state.active_run_id)
+        if (latest.active_run_id) {
+          const runEvents = events.filter((e) => e.run_id === latest.active_run_id)
           const lastSeq = runEvents.length > 0 ? runEvents[runEvents.length - 1].seq : 0
-          attachRunStream(state.active_run_id, thread.thread_id, thread.workflow_id, lastSeq)
+          attachRunStream(latest.active_run_id, session.session_id, lastSeq)
         }
       } catch (err) {
-        if (get().activeThreadId !== thread.thread_id) return
+        if (get().activeSessionId !== session.session_id) return
         set({
           loadingSession: false,
           error: err instanceof Error ? err.message : String(err)
@@ -224,7 +198,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
     submitPrompt: async (prompt) => {
       const trimmed = prompt.trim()
       if (!trimmed) return
-      const { client, workflows } = useRuntimeStore.getState()
+      const client = useRuntimeStore.getState().client
       if (!client) {
         set({ error: '本地 Runtime 尚未就绪' })
         return
@@ -232,19 +206,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
 
       const wb = useWorkbenchStore.getState()
       const state = get()
-      const workflowId = resolveWorkflowId(workflows, wb.selectedWorkflowId, state.activeWorkflowId)
-      if (!workflowId) {
-        set({
-          error: state.activeWorkflowId ? '此会话的工作流已不可用' : '暂无可用工作流'
-        })
-        return
-      }
-
-      // If current thread is paused in awaiting_input or resumable interrupt, route to resume
-      if (state.activeThreadId && state.threadState?.resumable) {
-        await state.resumeWithPrompt(trimmed)
-        return
-      }
 
       const workspaceDir = state.activeWorkspaceDir || wb.selectedWorkspaceDir
       if (!workspaceDir) {
@@ -252,31 +213,29 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
         return
       }
 
-      const threadId = state.activeThreadId || createThreadId()
+      const sessionId = state.activeSessionId || createSessionId()
 
       set({
         submitting: true,
         error: null,
-        activeThreadId: threadId,
-        activeWorkflowId: workflowId,
+        activeSessionId: sessionId,
         activeWorkspaceDir: workspaceDir
       })
 
       try {
         const snap = await client.startRun({
-          workflow_id: workflowId,
           prompt: trimmed,
           workspace_dir: workspaceDir,
-          thread_id: threadId,
+          session_id: sessionId,
           profile: wb.selectedProfile,
           thinking_level: wb.selectedThinkingLevel,
-          persist_session: true,
+          approval_enabled: wb.approvalEnabled,
           interaction_mode: 'wait'
         })
         wb.addWorkspace(workspaceDir)
         set({ submitting: false })
-        attachRunStream(snap.run_id, snap.thread_id, snap.workflow_id, 0)
-        void get().refreshThreads()
+        attachRunStream(snap.run_id, snap.session_id, 0)
+        void get().refreshSessions()
       } catch (err) {
         set({
           submitting: false,
@@ -320,88 +279,13 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
       }
     },
 
-    suspendActiveRun: async () => {
+    respondInteraction: async (response) => {
       const { activeRunId } = get()
       const client = useRuntimeStore.getState().client
-      if (!activeRunId || !client) return
-      try {
-        await client.suspendRun(activeRunId)
-      } catch (err) {
-        set({ error: err instanceof Error ? err.message : String(err) })
-      }
-    },
-
-    resumeWithPrompt: async (prompt) => {
-      const { activeThreadId, activeWorkflowId } = get()
-      const client = useRuntimeStore.getState().client
-      if (!activeThreadId || !activeWorkflowId || !client) return
-      const wb = useWorkbenchStore.getState()
-      set({ submitting: true, error: null })
-      try {
-        const snap = await client.resumeThread(activeWorkflowId, activeThreadId, {
-          prompt: prompt.trim() || null,
-          profile: wb.selectedProfile,
-          thinking_level: wb.selectedThinkingLevel,
-          interaction_mode: 'wait'
-        })
-        set({ submitting: false })
-        attachRunStream(snap.run_id, snap.thread_id, snap.workflow_id, 0)
-        void get().refreshThreads()
-      } catch (err) {
-        set({ submitting: false, error: err instanceof Error ? err.message : String(err) })
-      }
-    },
-
-    completeAwaitingNode: async () => {
-      const { activeThreadId, activeWorkflowId } = get()
-      const client = useRuntimeStore.getState().client
-      if (!activeThreadId || !activeWorkflowId || !client) return
-      set({ submitting: true, error: null })
-      try {
-        const snap = await client.resumeThread(activeWorkflowId, activeThreadId, {
-          complete: true,
-          interaction_mode: 'wait'
-        })
-        set({ submitting: false })
-        attachRunStream(snap.run_id, snap.thread_id, snap.workflow_id, 0)
-        void get().refreshThreads()
-      } catch (err) {
-        set({ submitting: false, error: err instanceof Error ? err.message : String(err) })
-      }
-    },
-
-    respondInteraction: async (response, nodeId) => {
-      const { activeRunId, activeThreadId, activeWorkflowId } = get()
-      const client = useRuntimeStore.getState().client
-      if (!client) return
+      if (!client || !activeRunId) return
       set({ error: null })
       try {
-        if (activeRunId) {
-          await client.respondInteraction(activeRunId, response, nodeId)
-          return
-        }
-        if (activeThreadId && activeWorkflowId) {
-          const snap = await client.resumeThread(activeWorkflowId, activeThreadId, {
-            node_id: nodeId ?? null,
-            interaction_response: response,
-            interaction_mode: 'wait'
-          })
-          attachRunStream(snap.run_id, snap.thread_id, snap.workflow_id, 0)
-          void get().refreshThreads()
-        }
-      } catch (err) {
-        set({ error: err instanceof Error ? err.message : String(err) })
-      }
-    },
-
-    discardActiveThread: async () => {
-      const { activeThreadId, activeWorkflowId } = get()
-      const client = useRuntimeStore.getState().client
-      if (!activeThreadId || !activeWorkflowId || !client) return
-      try {
-        const state = await client.discardThread(activeWorkflowId, activeThreadId)
-        set({ threadState: state, activeRunId: null, error: null })
-        await get().refreshThreads()
+        await client.respondInteraction(activeRunId, response)
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err) })
       }

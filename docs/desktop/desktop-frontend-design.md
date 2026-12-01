@@ -1,8 +1,8 @@
 # CARE 桌面端（Electron）前端架构与界面设计文档
 
-> **文档状态**：已确认（Architecture & UI Design v1.1，准备进入 Phase 1A 编码）  
-> **关联文档**：[总体架构设计文档](../architecture.md) · [Agent Runtime 核心设计文档](../agent-runtime/agent-runtime-design.md) · [配置体系、连续对话与双层中断恢复设计文档](../agent-runtime/session-and-recovery-design.md) · [Skill / MCP / 底座插件设计文档](../agent-runtime/skills-mcp-plugins-design.md)  
-> **适用范围**：前端（Electron / React / TypeScript）、AI 工程（Python `agent-runtime` 协议联调）、后端（Java 控制面演进衔接）
+> **文档状态**：已落地（v2.0：已切换至纯 TS `@care/protocol` + Node Sidecar `pi-sdk` 运行时，移除工作流概念）  
+> **关联文档**：[总体架构设计文档](../architecture.md) · [Agent Runtime 详细设计文档](../agent-runtime/agent-runtime-design.md)  
+> **适用范围**：前端（Electron / React / TypeScript）、Agent 运行时（TypeScript / Hono / `pi-sdk`）
 
 ---
 

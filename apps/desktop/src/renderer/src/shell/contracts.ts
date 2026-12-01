@@ -4,14 +4,12 @@ import type { ProjectedToolCall } from '@renderer/sdk/event-projection'
 
 export interface WorkbenchContext {
   mode: 'local' | 'enterprise'
-  activeThreadId: string | null
+  activeSessionId: string | null
   activeWorkspaceDir: string | null
-  activeWorkflowId: string | null
 }
 
 /**
  * Pluggable top-level workbench page registered into PageRegistry.
- * Mirrors backend SPI / WorkflowRegistry so Sidebar & Shell stay business-agnostic.
  */
 export interface PageContribution {
   id: string
@@ -37,9 +35,8 @@ export interface InspectorDetailDescriptor {
 }
 
 export interface InspectorWidgetProps {
-  threadId: string | null
+  sessionId: string | null
   workspaceDir: string | null
-  workflowId: string | null
   openDetail: (detail: InspectorDetailDescriptor) => void
   closeDetail: () => void
 }
@@ -54,7 +51,7 @@ export interface InspectorWidgetContribution {
   defaultOpen?: boolean
   when?: (ctx: WorkbenchContext) => boolean
   headerBadge?: (
-    props: Pick<InspectorWidgetProps, 'threadId' | 'workspaceDir' | 'workflowId'>
+    props: Pick<InspectorWidgetProps, 'sessionId' | 'workspaceDir'>
   ) => string | number | null
   Component: ComponentType<InspectorWidgetProps>
 }

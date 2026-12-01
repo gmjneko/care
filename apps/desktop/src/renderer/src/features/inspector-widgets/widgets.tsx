@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
-  CheckCircle2,
   ChevronRight,
   FileDiff,
   GitBranch,
@@ -11,11 +10,6 @@ import {
   RefreshCw
 } from 'lucide-react'
 import type { GitWorkspaceSummary } from '@shared/ipc-contracts'
-import {
-  formatStageLabel,
-  projectEventsToTimeline,
-  type ProjectedWorkflowNode
-} from '@renderer/sdk/event-projection'
 import type { InspectorWidgetProps } from '@renderer/shell/contracts'
 import { useSessionStore } from '@renderer/stores/session-store'
 import { cn } from '@renderer/ui/cn'
@@ -211,7 +205,7 @@ export function EnvironmentWidget({
           <Laptop className="h-4 w-4 text-[var(--text-muted)]" strokeWidth={1.7} />
           <span>本地</span>
         </span>
-        <span className="text-caption text-[var(--text-muted)]">Sidecar</span>
+        <span className="text-caption text-[var(--text-muted)]">pi-sdk</span>
       </div>
 
       {summary?.isGitRepo && (
@@ -230,67 +224,6 @@ export function EnvironmentWidget({
           </button>
         </div>
       )}
-    </div>
-  )
-}
-
-function formatNodeStatus(status: ProjectedWorkflowNode['status']): string {
-  switch (status) {
-    case 'running':
-      return '执行中'
-    case 'completed':
-      return '已完成'
-    case 'interrupted':
-      return '待确认'
-    case 'failed':
-      return '失败'
-    case 'aborted':
-      return '已中止'
-  }
-}
-
-export function TaskListWidget({ workflowId }: InspectorWidgetProps): React.JSX.Element {
-  const events = useSessionStore((s) => s.events)
-  const timeline = useMemo(() => projectEventsToTimeline(events), [events])
-
-  // Single-agent chats have no multi-step plan/todo list yet; show nodes only for multi-stage plans.
-  const isPlanWorkflow =
-    (workflowId !== null && workflowId !== 'single_agent') || timeline.nodes.length > 1
-  if (!isPlanWorkflow || timeline.nodes.length === 0) {
-    return <div className="px-1.5 py-1 text-ui text-[var(--text-muted)]">暂无任务</div>
-  }
-
-  return (
-    <div className="space-y-1.5">
-      {timeline.nodes.map((node) => (
-        <div key={node.nodeId} className="rounded-lg bg-[var(--bg-subtle)]/60 px-2.5 py-2 text-ui">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-              {node.status === 'running' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--text-muted)]" />
-              ) : (
-                <CheckCircle2
-                  className={cn(
-                    'h-3.5 w-3.5',
-                    node.status === 'completed'
-                      ? 'text-[var(--status-success)]'
-                      : 'text-[var(--status-warning)]'
-                  )}
-                />
-              )}
-              <span>{formatStageLabel(node.nodeId, node.role)}</span>
-            </span>
-            <span className="text-caption text-[var(--text-muted)]">
-              {formatNodeStatus(node.status)}
-            </span>
-          </div>
-          {node.summary && (
-            <p className="mt-1 line-clamp-2 text-caption text-[var(--text-secondary)]">
-              {node.summary}
-            </p>
-          )}
-        </div>
-      ))}
     </div>
   )
 }

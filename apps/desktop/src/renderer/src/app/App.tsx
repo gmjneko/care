@@ -12,7 +12,7 @@ bootstrapWorkbench()
 export function App(): React.JSX.Element {
   const initialize = useRuntimeStore((s) => s.initialize)
   const client = useRuntimeStore((s) => s.client)
-  const refreshThreads = useSessionStore((s) => s.refreshThreads)
+  const refreshSessions = useSessionStore((s) => s.refreshSessions)
 
   useEffect(() => {
     void initialize()
@@ -20,9 +20,9 @@ export function App(): React.JSX.Element {
 
   useEffect(() => {
     if (client) {
-      void refreshThreads()
+      void refreshSessions()
     }
-  }, [client, refreshThreads])
+  }, [client, refreshSessions])
 
   return (
     <Tooltip.Provider delayDuration={300}>

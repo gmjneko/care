@@ -6,10 +6,12 @@ import { useWorkbenchStore } from '@renderer/stores/workbench-store'
 export function NotificationsDialog(): React.JSX.Element {
   const open = useWorkbenchStore((s) => s.notificationsOpen)
   const setOpen = useWorkbenchStore((s) => s.setNotificationsOpen)
-  const threads = useSessionStore((s) => s.threads)
-  const openThread = useSessionStore((s) => s.openThread)
+  const sessions = useSessionStore((s) => s.sessions)
+  const openSession = useSessionStore((s) => s.openSession)
 
-  const pending = threads.filter((t) => t.status === 'interrupted' || t.status === 'crashed')
+  const pending = sessions.filter(
+    (s) => s.status === 'waiting_interaction' || s.status === 'failed' || s.status === 'aborted'
+  )
 
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
@@ -28,34 +30,35 @@ export function NotificationsDialog(): React.JSX.Element {
           <div className="max-h-[60vh] overflow-y-auto p-3">
             {pending.length === 0 ? (
               <div className="py-10 text-center text-ui text-[var(--text-muted)]">
-                暂无等待审批、确认或恢复的任务
+                暂无等待审批或异常中断的任务
               </div>
             ) : (
               <div className="space-y-1.5">
-                {pending.map((thread) => (
+                {pending.map((session) => (
                   <button
-                    key={thread.thread_id}
+                    key={session.session_id}
                     type="button"
                     onClick={() => {
                       setOpen(false)
-                      void openThread(thread)
+                      void openSession(session)
                     }}
                     className="flex w-full items-start gap-2.5 rounded-xl border border-[var(--border-hairline)] p-3 text-left transition-colors hover:bg-[var(--bg-hover)]"
                   >
-                    {thread.status === 'crashed' ? (
-                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-danger)]" />
-                    ) : (
+                    {session.status === 'waiting_interaction' ? (
                       <PauseCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-warning)]" />
+                    ) : (
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-danger)]" />
                     )}
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-ui font-medium text-[var(--text-primary)]">
-                        {thread.title}
+                        {session.title}
                       </div>
                       <div className="mt-0.5 text-caption text-[var(--text-muted)]">
-                        {thread.workflow_id} ·{' '}
-                        {thread.status === 'crashed'
-                          ? '异常中断，可恢复或放弃'
-                          : '等待你的确认或输入'}
+                        {session.status === 'waiting_interaction'
+                          ? '等待你的审批或输入'
+                          : session.status === 'failed'
+                            ? '执行失败，打开会话可继续对话'
+                            : '执行已中止，打开会话可继续对话'}
                       </div>
                     </div>
                   </button>

@@ -14,7 +14,7 @@ import {
   Search,
   X
 } from 'lucide-react'
-import type { ThreadSummary } from '@renderer/sdk/runtime-types'
+import type { SessionSummary } from '@renderer/sdk/runtime-types'
 import { useRuntimeStore } from '@renderer/stores/runtime-store'
 import { useSessionStore } from '@renderer/stores/session-store'
 import { useWorkbenchStore } from '@renderer/stores/workbench-store'
@@ -43,11 +43,10 @@ export function Sidebar({ width }: { width: number }): React.JSX.Element {
   const searchQuery = useWorkbenchStore((s) => s.searchQuery)
   const setSearchQuery = useWorkbenchStore((s) => s.setSearchQuery)
 
-  const threads = useSessionStore((s) => s.threads)
-  const activeThreadId = useSessionStore((s) => s.activeThreadId)
+  const sessions = useSessionStore((s) => s.sessions)
+  const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const activeWorkspaceDir = useSessionStore((s) => s.activeWorkspaceDir)
-  const activeWorkflowId = useSessionStore((s) => s.activeWorkflowId)
-  const openThread = useSessionStore((s) => s.openThread)
+  const openSession = useSessionStore((s) => s.openSession)
   const startNewTask = useSessionStore((s) => s.startNewTask)
 
   const connection = useRuntimeStore((s) => s.connection)
@@ -60,43 +59,42 @@ export function Sidebar({ width }: { width: number }): React.JSX.Element {
   const ctx: WorkbenchContext = useMemo(
     () => ({
       mode: 'local',
-      activeThreadId,
-      activeWorkspaceDir,
-      activeWorkflowId
+      activeSessionId,
+      activeWorkspaceDir
     }),
-    [activeThreadId, activeWorkspaceDir, activeWorkflowId]
+    [activeSessionId, activeWorkspaceDir]
   )
 
   const primaryPages = useMemo(() => getVisiblePages(ctx, 'sidebar-primary'), [ctx])
 
-  const filteredThreads = useMemo(() => {
+  const filteredSessions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
-    if (!q) return threads
-    return threads.filter(
-      (t) =>
-        t.title.toLowerCase().includes(q) ||
-        t.workspace_dir.toLowerCase().includes(q) ||
-        t.workflow_id.toLowerCase().includes(q)
+    if (!q) return sessions
+    return sessions.filter(
+      (s) => s.title.toLowerCase().includes(q) || s.workspace_dir.toLowerCase().includes(q)
     )
-  }, [threads, searchQuery])
+  }, [sessions, searchQuery])
 
   const groupedByWorkspace = useMemo(() => {
-    const map = new Map<string, ThreadSummary[]>()
+    const map = new Map<string, SessionSummary[]>()
     for (const dir of savedWorkspaces) {
       map.set(dir, [])
     }
-    for (const t of filteredThreads) {
-      if (!t.workspace_dir) continue
-      const existing = map.get(t.workspace_dir) ?? []
-      existing.push(t)
-      map.set(t.workspace_dir, existing)
+    for (const s of filteredSessions) {
+      if (!s.workspace_dir) continue
+      const existing = map.get(s.workspace_dir) ?? []
+      existing.push(s)
+      map.set(s.workspace_dir, existing)
     }
     return Array.from(map.entries())
-  }, [savedWorkspaces, filteredThreads])
+  }, [savedWorkspaces, filteredSessions])
 
   const attentionCount = useMemo(
-    () => threads.filter((t) => t.status === 'interrupted' || t.status === 'crashed').length,
-    [threads]
+    () =>
+      sessions.filter(
+        (s) => s.status === 'waiting_interaction' || s.status === 'failed' || s.status === 'aborted'
+      ).length,
+    [sessions]
   )
 
   const handlePickProject = async (): Promise<void> => {
@@ -288,10 +286,10 @@ export function Sidebar({ width }: { width: number }): React.JSX.Element {
                   <span>添加项目目录...</span>
                 </button>
               ) : (
-                groupedByWorkspace.map(([dir, dirThreads]) => {
+                groupedByWorkspace.map(([dir, dirSessions]) => {
                   const isCollapsed = Boolean(collapsedDirs[dir])
-                  const isExpanded = !isCollapsed && dirThreads.length > 0
-                  const isSelectedDir = selectedWorkspaceDir === dir && activeThreadId === null
+                  const isExpanded = !isCollapsed && dirSessions.length > 0
+                  const isSelectedDir = selectedWorkspaceDir === dir && activeSessionId === null
                   const FolderIcon = isExpanded ? FolderOpen : Folder
                   return (
                     <div key={dir}>
@@ -306,7 +304,7 @@ export function Sidebar({ width }: { width: number }): React.JSX.Element {
                         <button
                           type="button"
                           onClick={() => {
-                            if (dirThreads.length > 0) {
+                            if (dirSessions.length > 0) {
                               toggleProjectDir(dir)
                             }
                             setSelectedWorkspace(dir)
@@ -323,16 +321,18 @@ export function Sidebar({ width }: { width: number }): React.JSX.Element {
                         </button>
                       </div>
 
-                      {dirThreads.length > 0 && (
+                      {dirSessions.length > 0 && (
                         <Collapsible.Root open={!isCollapsed}>
                           <Collapsible.Content className="care-collapsible">
                             <div className="ml-4 mt-0.5 space-y-0.5 border-l border-[var(--border-card)] pl-2">
-                              {dirThreads.map((t) => (
-                                <ThreadRow
-                                  key={t.thread_id}
-                                  thread={t}
-                                  active={activePageId === 'chat' && activeThreadId === t.thread_id}
-                                  onSelect={() => void openThread(t)}
+                              {dirSessions.map((s) => (
+                                <SessionRow
+                                  key={s.session_id}
+                                  session={s}
+                                  active={
+                                    activePageId === 'chat' && activeSessionId === s.session_id
+                                  }
+                                  onSelect={() => void openSession(s)}
                                 />
                               ))}
                             </div>
@@ -346,19 +346,19 @@ export function Sidebar({ width }: { width: number }): React.JSX.Element {
             </div>
 
             {/* Recent tasks section */}
-            {filteredThreads.length > 0 && (
+            {filteredSessions.length > 0 && (
               <div className="mt-5">
                 <div className="px-2 pb-1 text-caption font-medium text-[var(--text-muted)]">
                   最近任务
                 </div>
                 <div className="space-y-0.5">
-                  {filteredThreads.slice(0, 6).map((t) => (
-                    <ThreadRow
-                      key={`recent-${t.thread_id}`}
-                      thread={t}
-                      active={activePageId === 'chat' && activeThreadId === t.thread_id}
+                  {filteredSessions.slice(0, 6).map((s) => (
+                    <SessionRow
+                      key={`recent-${s.session_id}`}
+                      session={s}
+                      active={activePageId === 'chat' && activeSessionId === s.session_id}
                       showBullet
-                      onSelect={() => void openThread(t)}
+                      onSelect={() => void openSession(s)}
                     />
                   ))}
                 </div>
@@ -406,13 +406,13 @@ export function Sidebar({ width }: { width: number }): React.JSX.Element {
   )
 }
 
-function ThreadRow({
-  thread,
+function SessionRow({
+  session,
   active,
   showBullet = false,
   onSelect
 }: {
-  thread: ThreadSummary
+  session: SessionSummary
   active: boolean
   showBullet?: boolean
   onSelect: () => void
@@ -432,18 +432,18 @@ function ThreadRow({
         {showBullet && (
           <Circle className="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]" strokeWidth={2} />
         )}
-        <span className="truncate">{thread.title}</span>
+        <span className="truncate">{session.title}</span>
       </span>
-      {thread.status === 'running' && (
+      {session.status === 'running' && (
         <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-brand)]" />
       )}
-      {thread.status === 'interrupted' && (
+      {session.status === 'waiting_interaction' && (
         <span
           title="等待你的确认或输入"
           className="h-2 w-2 shrink-0 rounded-full bg-[var(--status-warning)]"
         />
       )}
-      {(thread.status === 'crashed' || thread.status === 'failed') && (
+      {(session.status === 'failed' || session.status === 'aborted') && (
         <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--status-danger)]" />
       )}
     </button>

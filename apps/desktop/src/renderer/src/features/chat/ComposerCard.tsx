@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { ArrowUp, ChevronDown, GitBranch, Pause, Settings2, Square, Workflow } from 'lucide-react'
+import { ArrowUp, ChevronDown, Settings2, ShieldCheck, Square } from 'lucide-react'
 import type { ThinkingLevel, TokenUsage } from '@renderer/sdk/runtime-types'
-import { resolveWorkflowId, useRuntimeStore } from '@renderer/stores/runtime-store'
+import { useRuntimeStore } from '@renderer/stores/runtime-store'
 import { useSessionStore } from '@renderer/stores/session-store'
 import { useWorkbenchStore } from '@renderer/stores/workbench-store'
 import { cn } from '@renderer/ui/cn'
@@ -26,7 +26,6 @@ const THINKING_OPTIONS: Array<{ value: ThinkingLevel | null; label: string }> = 
 
 interface ComposerCardProps {
   isRunning?: boolean
-  isAwaitingInput?: boolean
   latestUsage?: TokenUsage | null
   placeholder?: string
   value?: string
@@ -36,7 +35,6 @@ interface ComposerCardProps {
 
 export function ComposerCard({
   isRunning = false,
-  isAwaitingInput = false,
   latestUsage = null,
   placeholder,
   value,
@@ -51,27 +49,22 @@ export function ComposerCard({
     else setInternalText(next)
   }
 
-  const workflows = useRuntimeStore((s) => s.workflows)
   const settings = useRuntimeStore((s) => s.settings)
   const connection = useRuntimeStore((s) => s.connection)
-  const initializing = useRuntimeStore((s) => s.initializing)
 
-  const selectedWorkflowId = useWorkbenchStore((s) => s.selectedWorkflowId)
-  const setSelectedWorkflow = useWorkbenchStore((s) => s.setSelectedWorkflow)
   const selectedProfile = useWorkbenchStore((s) => s.selectedProfile)
   const setSelectedProfile = useWorkbenchStore((s) => s.setSelectedProfile)
   const selectedThinkingLevel = useWorkbenchStore((s) => s.selectedThinkingLevel)
   const setSelectedThinkingLevel = useWorkbenchStore((s) => s.setSelectedThinkingLevel)
+  const approvalEnabled = useWorkbenchStore((s) => s.approvalEnabled)
+  const setApprovalEnabled = useWorkbenchStore((s) => s.setApprovalEnabled)
   const setSettingsOpen = useWorkbenchStore((s) => s.setSettingsOpen)
 
-  const activeThreadId = useSessionStore((s) => s.activeThreadId)
-  const activeWorkflowId = useSessionStore((s) => s.activeWorkflowId)
   const submitting = useSessionStore((s) => s.submitting)
   const submitPrompt = useSessionStore((s) => s.submitPrompt)
   const sendFollowUp = useSessionStore((s) => s.sendFollowUp)
   const sendSteer = useSessionStore((s) => s.sendSteer)
   const abortActiveRun = useSessionStore((s) => s.abortActiveRun)
-  const suspendActiveRun = useSessionStore((s) => s.suspendActiveRun)
 
   useEffect(() => {
     const el = textareaRef.current
@@ -98,21 +91,12 @@ export function ComposerCard({
     setSelectedThinkingLevel(level)
   }
 
-  const workflowId = resolveWorkflowId(workflows, selectedWorkflowId, activeWorkflowId)
-  const workflowLabel =
-    activeWorkflowId ?? workflowId ?? (initializing ? '加载工作流…' : '无可用工作流')
-
   const runtimeReady = connection?.status === 'ready' || connection?.status === 'attached'
-  const canSelectWorkflow = runtimeReady && !activeThreadId && workflows.length > 0
-  const canSubmit = runtimeReady && Boolean(workflowId) && !submitting
+  const canSubmit = runtimeReady && !submitting
 
   const effectivePlaceholder =
     placeholder ??
-    (isRunning
-      ? '执行中：Enter 排队，⌘/Ctrl+Enter 插话'
-      : isAwaitingInput
-        ? '输入修改意见继续打磨，或点击上方确认按钮进入下一步...'
-        : '描述任务，输入 / 调用技能')
+    (isRunning ? '执行中：Enter 排队，⌘/Ctrl+Enter 插话' : '描述任务，输入 / 调用技能')
 
   const handleSend = async (mode: 'normal' | 'steer' = 'normal'): Promise<void> => {
     const trimmed = text.trim()
@@ -170,34 +154,24 @@ export function ComposerCard({
       {/* Bottom control bar inside floating composer */}
       <div className="flex items-center justify-between gap-2 px-3 pb-3 pt-1">
         <div className="flex min-w-0 items-center gap-1">
-          {/* Workflow selector (locked once a thread starts) */}
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger asChild disabled={!canSelectWorkflow}>
-              <button
-                type="button"
-                title={activeThreadId ? '已有会话的工作流不可切换' : '选择工作流模式'}
-                className="group inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-ui font-normal text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] data-[state=open]:bg-[var(--bg-hover)] disabled:cursor-default disabled:opacity-70"
-              >
-                <GitBranch className="h-4 w-4 text-[var(--text-primary)]" strokeWidth={1.7} />
-                <span>{workflowLabel}</span>
-                {canSelectWorkflow && (
-                  <ChevronDown className="care-chevron h-3.5 w-3.5 text-[var(--text-primary)] group-data-[state=open]:rotate-180" />
-                )}
-              </button>
-            </DropdownMenu.Trigger>
-            <MenuContent align="start" className="min-w-[260px]">
-              {workflows.map((wf) => (
-                <MenuItem
-                  key={wf.name}
-                  icon={<Workflow className="h-4 w-4" strokeWidth={1.65} />}
-                  label={wf.name}
-                  description={wf.description}
-                  selected={workflowId === wf.name}
-                  onSelect={() => setSelectedWorkflow(wf.name)}
-                />
-              ))}
-            </MenuContent>
-          </DropdownMenu.Root>
+          <button
+            type="button"
+            onClick={() => setApprovalEnabled(!approvalEnabled)}
+            title={
+              approvalEnabled
+                ? '已开启写入/命令审批门（Pi approval-gate 扩展）'
+                : '自动放行工具调用（点击开启写入/命令审批）'
+            }
+            className={cn(
+              'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-ui font-normal transition-colors',
+              approvalEnabled
+                ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+            )}
+          >
+            <ShieldCheck className="h-4 w-4" strokeWidth={1.7} />
+            <span>{approvalEnabled ? '需要审批' : '自动执行'}</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -279,10 +253,10 @@ export function ComposerCard({
             </MenuContent>
           </DropdownMenu.Root>
 
-          {/* Running controls: Suspend + Stop (Screenshot 2) OR Idle Send button */}
+          {/* Running controls: Steer + Stop OR Idle Send button */}
           {isRunning ? (
             <div className="flex items-center gap-1">
-              {text.trim() ? (
+              {text.trim() && (
                 <button
                   type="button"
                   onClick={() => void handleSend('steer')}
@@ -290,15 +264,6 @@ export function ComposerCard({
                   className="inline-flex h-8 items-center rounded-full bg-[var(--bg-subtle)] px-3 text-ui font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-active)]"
                 >
                   插话
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void suspendActiveRun()}
-                  title="挂起并保留执行现场"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                >
-                  <Pause className="h-4 w-4" strokeWidth={1.8} />
                 </button>
               )}
               <button

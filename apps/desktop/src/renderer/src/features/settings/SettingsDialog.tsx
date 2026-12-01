@@ -76,7 +76,9 @@ function SettingsDialogBody({
   const [activeProfile, setActiveProfile] = useState<string>(
     () => initialSettings?.active_profile ?? ''
   )
-  const [piBin, setPiBin] = useState<string>(() => initialSettings?.adapter_bins.pi ?? '')
+  const [extensionsText, setExtensionsText] = useState<string>(() =>
+    (initialSettings?.extensions ?? []).join('\n')
+  )
   const [logs, setLogs] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
@@ -152,14 +154,21 @@ function SettingsDialogBody({
         profileMap[cleanName] = entry
       }
 
+      const extensions = extensionsText
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+
       const payload: LocalSettingsUpdate = {
         active_profile: activeProfile.trim() || null,
         profiles: profileMap,
-        adapter_bins: piBin.trim() ? { pi: piBin.trim() } : {}
+        skills: initialSettings?.skills ?? [],
+        extensions
       }
       const saved = await saveSettings(payload)
       setProfiles(toEditableProfiles(saved))
       setActiveProfile(saved.active_profile ?? '')
+      setExtensionsText(saved.extensions.join('\n'))
       setFeedback({ kind: 'ok', text: '设置已保存到 ~/.care/settings.json' })
     } catch (err) {
       setFeedback({
@@ -356,12 +365,12 @@ function SettingsDialogBody({
             )}
 
             <div className="border-t border-[var(--border-hairline)] pt-3">
-              <Field label="Pi 可执行文件路径覆盖（可选，adapter_bins.pi）">
-                <input
-                  type="text"
-                  placeholder="留空自动解析 PATH 或 ~/.pi/agent/bin/pi"
-                  value={piBin}
-                  onChange={(e) => setPiBin(e.target.value)}
+              <Field label="自定义 Pi 扩展路径（每行一条 .ts/.js 路径，可选）">
+                <textarea
+                  rows={2}
+                  placeholder="/path/to/my-pi-extension.ts"
+                  value={extensionsText}
+                  onChange={(e) => setExtensionsText(e.target.value)}
                   className="w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-code focus:outline-none"
                 />
               </Field>

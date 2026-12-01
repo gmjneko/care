@@ -1,70 +1,68 @@
-import { CheckCircle2, Cpu, Server } from 'lucide-react'
+import { Cpu, Puzzle, Server } from 'lucide-react'
 import { useRuntimeStore } from '@renderer/stores/runtime-store'
 import { ScrollArea } from '@renderer/ui/ScrollArea'
 
 export function McpPage(): React.JSX.Element {
-  const adapters = useRuntimeStore((s) => s.adapters)
+  const settings = useRuntimeStore((s) => s.settings)
+  const connection = useRuntimeStore((s) => s.connection)
+  const extensions = settings?.extensions ?? []
 
   return (
     <ScrollArea className="flex-1 px-8 py-7" contentClassName="mx-auto max-w-[820px] space-y-6">
       <div>
         <h1 className="text-heading font-semibold text-[var(--text-primary)]">
-          MCP 服务与底座能力
+          MCP 与 Pi 扩展插件
         </h1>
         <p className="mt-1 text-ui text-[var(--text-secondary)]">
-          支持本地 `stdio` 与企业远程 `Streamable HTTP` MCP
-          Server（密钥走子进程环境变量，绝不落盘明文）。Phase 1.5
-          运行时扩展落地后可在此统一增删启停。
+          运行时基于 TypeScript `pi-sdk`（`@mariozechner/pi-coding-agent`）进程内集成，支持通过
+          `ExtensionFactory` 挂载工具审批、自定义工具与 MCP 桥接插件。
         </p>
       </div>
 
       <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-5">
         <div className="flex items-center gap-2 text-ui font-semibold text-[var(--text-primary)]">
-          <Server className="h-4 w-4 text-[var(--text-secondary)]" strokeWidth={1.7} />
-          <span>已配置 MCP Servers</span>
+          <Cpu className="h-4 w-4 text-[var(--text-secondary)]" strokeWidth={1.7} />
+          <span>运行时引擎</span>
         </div>
-        <div className="mt-4 rounded-xl border border-dashed border-[var(--border-card)] bg-[var(--bg-subtle)]/40 py-8 text-center text-ui text-[var(--text-muted)]">
-          暂未配置自定义 MCP Server（等待对接 `~/.care/settings.json` 的 `mcp_servers` 契约）
+        <div className="mt-3 flex flex-wrap items-center gap-2 text-ui text-[var(--text-secondary)]">
+          <span className="rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 font-mono text-code text-[var(--text-primary)]">
+            pi-sdk
+          </span>
+          <span>状态：{connection?.status ?? 'stopped'}</span>
+          <span>· 内置扩展：approval-gate</span>
         </div>
       </div>
 
       <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-5">
         <div className="flex items-center gap-2 text-ui font-semibold text-[var(--text-primary)]">
-          <Cpu className="h-4 w-4 text-[var(--text-secondary)]" strokeWidth={1.7} />
-          <span>已注册 Agent 底座能力矩阵（GET /adapters）</span>
+          <Puzzle className="h-4 w-4 text-[var(--text-secondary)]" strokeWidth={1.7} />
+          <span>已配置自定义 Pi 扩展（{extensions.length}）</span>
         </div>
-        <div className="mt-3 space-y-2.5">
-          {adapters.length === 0 ? (
-            <div className="text-ui text-[var(--text-muted)]">尚未获取到已注册底座信息</div>
-          ) : (
-            adapters.map((adapter) => (
+        {extensions.length === 0 ? (
+          <div className="mt-4 rounded-xl border border-dashed border-[var(--border-card)] bg-[var(--bg-subtle)]/40 py-6 text-center text-ui text-[var(--text-muted)]">
+            暂未配置外部 Pi 扩展（可在左下角「工作台设置」中添加扩展路径）
+          </div>
+        ) : (
+          <div className="mt-3 space-y-1.5">
+            {extensions.map((extPath) => (
               <div
-                key={adapter.kind}
-                className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 p-3.5"
+                key={extPath}
+                className="rounded-lg bg-[var(--bg-subtle)]/60 px-3 py-2 font-mono text-code text-[var(--text-primary)]"
               >
-                <div className="font-mono text-code font-semibold text-[var(--text-primary)]">
-                  {adapter.kind}
-                </div>
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {Object.entries(adapter.capabilities).map(([cap, enabled]) => (
-                    <span
-                      key={cap}
-                      className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-caption text-[var(--text-secondary)]"
-                    >
-                      <CheckCircle2
-                        className={
-                          enabled
-                            ? 'h-3.5 w-3.5 text-[var(--status-success)]'
-                            : 'h-3.5 w-3.5 text-[var(--text-muted)]/40'
-                        }
-                      />
-                      <span>{cap}</span>
-                    </span>
-                  ))}
-                </div>
+                {extPath}
               </div>
-            ))
-          )}
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-5">
+        <div className="flex items-center gap-2 text-ui font-semibold text-[var(--text-primary)]">
+          <Server className="h-4 w-4 text-[var(--text-secondary)]" strokeWidth={1.7} />
+          <span>MCP Servers</span>
+        </div>
+        <div className="mt-4 rounded-xl border border-dashed border-[var(--border-card)] bg-[var(--bg-subtle)]/40 py-8 text-center text-ui text-[var(--text-muted)]">
+          后续将通过内置 `pi-sdk` MCP Extension 统一挂载本地 stdio 与企业 Streamable HTTP MCP Server
         </div>
       </div>
     </ScrollArea>

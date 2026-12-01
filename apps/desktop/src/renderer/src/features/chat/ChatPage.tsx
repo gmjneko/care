@@ -3,6 +3,6 @@ import { ConversationView } from './ConversationView'
 import { EmptyWelcomeView } from './EmptyWelcomeView'
 
 export function ChatPage(): React.JSX.Element {
-  const activeThreadId = useSessionStore((s) => s.activeThreadId)
-  return activeThreadId ? <ConversationView /> : <EmptyWelcomeView />
+  const activeSessionId = useSessionStore((s) => s.activeSessionId)
+  return activeSessionId ? <ConversationView /> : <EmptyWelcomeView />
 }

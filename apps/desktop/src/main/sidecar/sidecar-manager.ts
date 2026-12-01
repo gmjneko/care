@@ -171,10 +171,10 @@ export class SidecarManager {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...process.env,
+          ...(spec.env ?? {}),
           MODE: 'local',
           RUNTIME_AUTH_TOKEN: token,
-          CARE_CORS_ORIGINS: buildCorsOrigins(),
-          PYTHONUNBUFFERED: '1'
+          CARE_CORS_ORIGINS: buildCorsOrigins()
         }
       })
 

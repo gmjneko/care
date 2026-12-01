@@ -1,7 +1,6 @@
 import type {
   AgentFailure,
   InteractionRequestEvent,
-  PendingInterrupt,
   RuntimeEvent,
   TokenUsage
 } from './runtime-types'
@@ -46,25 +45,17 @@ export type ProjectedTurnItem =
     }
   | {
       id: string
-      kind: 'stage'
-      nodeId: string
-      role: string
-    }
-  | {
-      id: string
       kind: 'notice'
-      noticeKind: 'compaction' | 'retry' | 'resumed'
+      noticeKind: 'compaction' | 'retry'
       text: string
     }
 
 export interface ProjectedTurn {
   id: string
   runId: string
-  nodeId: string | null
-  workflowId: string
   userText: string | null
   items: ProjectedTurnItem[]
-  status: 'running' | 'completed' | 'interrupted' | 'failed' | 'aborted'
+  status: 'running' | 'completed' | 'failed' | 'aborted'
   startedAt: string
   completedAt: string | null
   durationMs: number | null
@@ -73,19 +64,9 @@ export interface ProjectedTurn {
   runtimeError: { code: string; message: string } | null
 }
 
-export interface ProjectedWorkflowNode {
-  nodeId: string
-  role: string
-  adapter: string | null
-  status: 'running' | 'completed' | 'interrupted' | 'failed' | 'aborted'
-  summary: string
-}
-
 export interface ProjectedTimeline {
   turns: ProjectedTurn[]
-  nodes: ProjectedWorkflowNode[]
-  liveInteractions: Array<{ nodeId: string | null; request: InteractionRequestEvent }>
-  workflowInterrupts: PendingInterrupt[]
+  liveInteractions: InteractionRequestEvent[]
   latestUsage: TokenUsage | null
   isRunning: boolean
 }
@@ -98,31 +79,6 @@ interface OpenAssistantStep {
 
 const READ_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'glob', 'list_dir', 'search'])
 const COMMAND_TOOLS = new Set(['bash', 'shell', 'exec', 'terminal', 'run_command'])
-
-export function formatWorkflowLabel(workflowId: string): string {
-  switch (workflowId) {
-    case 'plan_and_execute':
-      return '规划执行'
-    case 'single_agent':
-      return '单 Agent'
-    default:
-      return workflowId
-  }
-}
-
-export function formatStageLabel(nodeId: string, role?: string | null): string {
-  const key = (role || nodeId).toLowerCase()
-  switch (key) {
-    case 'planner':
-      return '规划阶段'
-    case 'executor':
-      return '执行阶段'
-    case 'reviewer':
-      return '评审阶段'
-    default:
-      return role || nodeId
-  }
-}
 
 export function formatDurationZh(ms: number | null): string {
   if (ms === null || ms < 0) return ''
@@ -169,17 +125,15 @@ export function mergeCanonicalEvents(
 
 /**
  * Pure deterministic projection turning persisted + live RuntimeEvents into chronological
- * turn items (interleaving thinking, model text, tool groups, and notices), workflow node
- * progress, and pending interactions.
+ * turn items (interleaving thinking, model text, tool groups, and notices) and active
+ * blocking interactions.
  */
 export function projectEventsToTimeline(events: readonly RuntimeEvent[]): ProjectedTimeline {
   const turns: ProjectedTurn[] = []
   const turnByRun = new Map<string, ProjectedTurn>()
   const toolIndex = new Map<string, ProjectedToolCall>()
   const openSteps = new Map<string, OpenAssistantStep>()
-  const nodesMap = new Map<string, ProjectedWorkflowNode>()
-  const liveInteractions: Array<{ nodeId: string | null; request: InteractionRequestEvent }> = []
-  let workflowInterrupts: PendingInterrupt[] = []
+  const pendingInteractions = new Map<string, InteractionRequestEvent>()
   let latestUsage: TokenUsage | null = null
   let isRunning = false
 
@@ -193,16 +147,11 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
       if (initialUserText && !existing.userText) {
         existing.userText = initialUserText
       }
-      if (ev.node_id && !existing.nodeId) {
-        existing.nodeId = ev.node_id
-      }
       return existing
     }
     const created: ProjectedTurn = {
       id: ev.run_id,
       runId: ev.run_id,
-      nodeId: ev.node_id ?? null,
-      workflowId: ev.workflow_id,
       userText: initialUserText,
       items: [],
       status: 'running',
@@ -257,70 +206,12 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
   for (const ev of events) {
     const p = ev.payload
     const eventTs = ev.timestamp ?? new Date().toISOString()
+
     switch (p.type) {
-      case 'workflow.started': {
+      case 'run.started': {
         isRunning = true
-        workflowInterrupts = []
-        liveInteractions.length = 0
+        pendingInteractions.clear()
         getOrCreateTurn(ev, eventTs, p.prompt)
-        break
-      }
-
-      case 'workflow.resumed': {
-        isRunning = true
-        workflowInterrupts = []
-        liveInteractions.length = 0
-        closeOpenStep(ev.run_id, eventTs)
-        const turn = getOrCreateTurn(ev, eventTs)
-        turn.items.push({
-          id: `${ev.run_id}:notice:${ev.seq}`,
-          kind: 'notice',
-          noticeKind: 'resumed',
-          text: `已从 ${p.resumed_from} 恢复继续执行`
-        })
-        break
-      }
-
-      case 'node.started': {
-        closeOpenStep(ev.run_id, eventTs)
-        const turn = getOrCreateTurn(ev, eventTs)
-        turn.nodeId = p.node_id
-        if (ev.workflow_id !== 'single_agent') {
-          turn.items.push({
-            id: `${ev.run_id}:stage:${ev.seq}`,
-            kind: 'stage',
-            nodeId: p.node_id,
-            role: p.role
-          })
-        }
-        nodesMap.set(p.node_id, {
-          nodeId: p.node_id,
-          role: p.role,
-          adapter: p.adapter ?? null,
-          status: 'running',
-          summary: ''
-        })
-        break
-      }
-
-      case 'node.completed': {
-        closeOpenStep(ev.run_id, eventTs)
-        const prev = nodesMap.get(p.node_id)
-        nodesMap.set(p.node_id, {
-          nodeId: p.node_id,
-          role: p.role,
-          adapter: prev?.adapter ?? null,
-          status: p.status,
-          summary: p.summary ?? ''
-        })
-        if (p.usage) {
-          latestUsage = p.usage
-        }
-        break
-      }
-
-      case 'turn.started': {
-        getOrCreateTurn(ev, eventTs)
         break
       }
 
@@ -524,15 +415,25 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
 
       case 'interaction.request': {
         if (p.blocking) {
-          liveInteractions.push({ nodeId: ev.node_id ?? null, request: p })
+          pendingInteractions.set(p.request_id, p)
         }
         break
       }
 
-      case 'turn.completed': {
+      case 'interaction.resolved': {
+        pendingInteractions.delete(p.request_id)
+        break
+      }
+
+      case 'run.completed': {
+        isRunning = false
+        pendingInteractions.clear()
         closeOpenStep(ev.run_id, eventTs)
         const turn = getOrCreateTurn(ev, eventTs)
-        ensureFallbackText(turn, p.final_text, `${ev.run_id}:turn_final:${ev.seq}`)
+        turn.status = p.status
+        turn.completedAt = eventTs
+        turn.durationMs = Math.max(0, Date.parse(eventTs) - Date.parse(turn.startedAt))
+        ensureFallbackText(turn, p.final_text, `${ev.run_id}:final:${ev.seq}`)
         if (p.usage) {
           turn.usage = p.usage
           latestUsage = p.usage
@@ -543,46 +444,9 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
         break
       }
 
-      case 'workflow.interrupted': {
-        isRunning = false
-        liveInteractions.length = 0
-        workflowInterrupts = [...(p.interrupts ?? [])]
-        closeOpenStep(ev.run_id, eventTs)
-        const turn = getOrCreateTurn(ev, eventTs)
-        turn.status = 'interrupted'
-        turn.completedAt = eventTs
-        turn.durationMs = Math.max(0, Date.parse(eventTs) - Date.parse(turn.startedAt))
-        for (const intr of workflowInterrupts) {
-          const summary =
-            typeof intr.payload?.summary === 'string' ? intr.payload.summary : undefined
-          ensureFallbackText(turn, summary, `${ev.run_id}:intr_summary:${ev.seq}`)
-          if (intr.node_id && nodesMap.has(intr.node_id)) {
-            const node = nodesMap.get(intr.node_id)!
-            node.status = 'interrupted'
-          }
-        }
-        break
-      }
-
-      case 'workflow.completed': {
-        isRunning = false
-        liveInteractions.length = 0
-        workflowInterrupts = []
-        closeOpenStep(ev.run_id, eventTs)
-        const turn = getOrCreateTurn(ev, eventTs)
-        turn.status = p.status
-        turn.completedAt = eventTs
-        turn.durationMs = Math.max(0, Date.parse(eventTs) - Date.parse(turn.startedAt))
-        ensureFallbackText(turn, p.final_output, `${ev.run_id}:wf_final:${ev.seq}`)
-        if (p.failure) {
-          turn.failure = p.failure
-        }
-        break
-      }
-
       case 'runtime.error': {
         isRunning = false
-        liveInteractions.length = 0
+        pendingInteractions.clear()
         closeOpenStep(ev.run_id, eventTs)
         const turn = getOrCreateTurn(ev, eventTs)
         turn.status = 'failed'
@@ -596,9 +460,7 @@ export function projectEventsToTimeline(events: readonly RuntimeEvent[]): Projec
 
   return {
     turns,
-    nodes: Array.from(nodesMap.values()),
-    liveInteractions,
-    workflowInterrupts,
+    liveInteractions: Array.from(pendingInteractions.values()),
     latestUsage,
     isRunning
   }

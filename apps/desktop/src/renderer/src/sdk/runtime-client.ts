@@ -1,17 +1,15 @@
+import { TERMINAL_EVENT_TYPES } from '@care/protocol'
 import { SseFrameParser } from './sse-parser'
 import type {
-  AdapterInfo,
   HealthResponse,
   InteractionResponse,
   LocalSettingsResponse,
   LocalSettingsUpdate,
-  ResumeThreadRequest,
   RunSnapshot,
   RuntimeEvent,
-  StartRunRequest,
-  ThreadState,
-  ThreadSummary,
-  WorkflowInfo
+  SessionSummary,
+  SkillInfo,
+  StartRunRequest
 } from './runtime-types'
 
 export class RuntimeApiError extends Error {
@@ -39,12 +37,6 @@ export interface StreamRunOptions {
   onDone?: () => void
 }
 
-const TERMINAL_EVENT_TYPES = new Set([
-  'workflow.completed',
-  'workflow.interrupted',
-  'runtime.error'
-])
-
 export class RuntimeClient {
   private baseUrl: string
   private authToken: string | null
@@ -63,65 +55,42 @@ export class RuntimeClient {
     return this.request<HealthResponse>('GET', '/healthz', { auth: false })
   }
 
-  public listWorkflows(): Promise<WorkflowInfo[]> {
-    return this.request<WorkflowInfo[]>('GET', '/workflows')
-  }
-
-  public listAdapters(): Promise<AdapterInfo[]> {
-    return this.request<AdapterInfo[]>('GET', '/adapters')
-  }
-
-  public listThreads(params?: { workspaceDir?: string; limit?: number }): Promise<ThreadSummary[]> {
+  public listSessions(params?: {
+    workspaceDir?: string
+    limit?: number
+  }): Promise<SessionSummary[]> {
     const query = new URLSearchParams()
     if (params?.workspaceDir) query.set('workspace_dir', params.workspaceDir)
     if (params?.limit !== undefined) query.set('limit', String(params.limit))
     const suffix = query.toString() ? `?${query.toString()}` : ''
-    return this.request<ThreadSummary[]>('GET', `/threads${suffix}`)
+    return this.request<SessionSummary[]>('GET', `/sessions${suffix}`)
   }
 
-  public getThreadEvents(threadId: string): Promise<RuntimeEvent[]> {
-    return this.request<RuntimeEvent[]>('GET', `/threads/${encodeURIComponent(threadId)}/events`)
+  public getSession(sessionId: string): Promise<SessionSummary> {
+    return this.request<SessionSummary>('GET', `/sessions/${encodeURIComponent(sessionId)}`)
   }
 
-  public getThreadState(workflowId: string, threadId: string): Promise<ThreadState> {
-    return this.request<ThreadState>(
-      'GET',
-      `/workflows/${encodeURIComponent(workflowId)}/threads/${encodeURIComponent(threadId)}`
-    )
+  public deleteSession(sessionId: string): Promise<void> {
+    return this.request<void>('DELETE', `/sessions/${encodeURIComponent(sessionId)}`)
+  }
+
+  public getSessionEvents(sessionId: string): Promise<RuntimeEvent[]> {
+    return this.request<RuntimeEvent[]>('GET', `/sessions/${encodeURIComponent(sessionId)}/events`)
   }
 
   public startRun(body: StartRunRequest): Promise<RunSnapshot> {
     return this.request<RunSnapshot>('POST', '/runs', { body })
   }
 
-  public resumeThread(
-    workflowId: string,
-    threadId: string,
-    body: ResumeThreadRequest
-  ): Promise<RunSnapshot> {
-    return this.request<RunSnapshot>(
-      'POST',
-      `/workflows/${encodeURIComponent(workflowId)}/threads/${encodeURIComponent(threadId)}/resume`,
-      { body }
-    )
-  }
-
-  public discardThread(workflowId: string, threadId: string): Promise<ThreadState> {
-    return this.request<ThreadState>(
-      'POST',
-      `/workflows/${encodeURIComponent(workflowId)}/threads/${encodeURIComponent(threadId)}/discard`
-    )
-  }
-
-  public steerRun(runId: string, message: string, nodeId?: string): Promise<void> {
+  public steerRun(runId: string, message: string): Promise<void> {
     return this.request<void>('POST', `/runs/${encodeURIComponent(runId)}/steer`, {
-      body: { message, node_id: nodeId ?? null }
+      body: { message }
     })
   }
 
-  public followUpRun(runId: string, message: string, nodeId?: string): Promise<void> {
+  public followUpRun(runId: string, message: string): Promise<void> {
     return this.request<void>('POST', `/runs/${encodeURIComponent(runId)}/follow-up`, {
-      body: { message, node_id: nodeId ?? null }
+      body: { message }
     })
   }
 
@@ -129,18 +98,15 @@ export class RuntimeClient {
     return this.request<void>('POST', `/runs/${encodeURIComponent(runId)}/abort`)
   }
 
-  public suspendRun(runId: string): Promise<void> {
-    return this.request<void>('POST', `/runs/${encodeURIComponent(runId)}/suspend`)
+  public respondInteraction(runId: string, response: InteractionResponse): Promise<void> {
+    return this.request<void>('POST', `/runs/${encodeURIComponent(runId)}/interactions`, {
+      body: { response }
+    })
   }
 
-  public respondInteraction(
-    runId: string,
-    response: InteractionResponse,
-    nodeId?: string
-  ): Promise<void> {
-    return this.request<void>('POST', `/runs/${encodeURIComponent(runId)}/interactions`, {
-      body: { response, node_id: nodeId ?? null }
-    })
+  public listSkills(workspaceDir?: string | null): Promise<SkillInfo[]> {
+    const suffix = workspaceDir ? `?workspace_dir=${encodeURIComponent(workspaceDir)}` : ''
+    return this.request<SkillInfo[]>('GET', `/skills${suffix}`)
   }
 
   public getSettings(): Promise<LocalSettingsResponse> {
@@ -201,7 +167,7 @@ export class RuntimeClient {
             for (const frame of parser.feed(text)) {
               const ev = JSON.parse(frame.data) as RuntimeEvent
               if (ev.seq > lastSeq) lastSeq = ev.seq
-              if (ev.payload.type && TERMINAL_EVENT_TYPES.has(ev.payload.type)) sawTerminal = true
+              if (TERMINAL_EVENT_TYPES.has(ev.payload.type)) sawTerminal = true
               options.onEvent(ev)
             }
           }
@@ -209,7 +175,7 @@ export class RuntimeClient {
           for (const frame of [...parser.feed(remaining), ...parser.flush()]) {
             const ev = JSON.parse(frame.data) as RuntimeEvent
             if (ev.seq > lastSeq) lastSeq = ev.seq
-            if (ev.payload.type && TERMINAL_EVENT_TYPES.has(ev.payload.type)) sawTerminal = true
+            if (TERMINAL_EVENT_TYPES.has(ev.payload.type)) sawTerminal = true
             options.onEvent(ev)
           }
         } finally {

@@ -8,14 +8,12 @@ import {
   ShieldAlert,
   X
 } from 'lucide-react'
-import type { InteractionRequestEvent, PendingInterrupt } from '@renderer/sdk/runtime-types'
+import type { InteractionRequestEvent } from '@renderer/sdk/runtime-types'
 import { useSessionStore } from '@renderer/stores/session-store'
 import { cn } from '@renderer/ui/cn'
 
 interface InteractionBannerProps {
-  liveInteractions: Array<{ nodeId: string | null; request: InteractionRequestEvent }>
-  pendingInterrupts: PendingInterrupt[]
-  resumable: boolean
+  liveInteractions: InteractionRequestEvent[]
   children: ReactNode
 }
 
@@ -29,10 +27,9 @@ interface UnifiedOption {
 
 interface UnifiedCard {
   id: string
-  kind: 'approval' | 'user_input' | 'awaiting_input' | 'recovery'
+  kind: 'approval' | 'user_input'
   title: string
   subtitle?: string
-  badge?: string
   toolPreview?: {
     name: string
     arguments?: Record<string, unknown> | null
@@ -47,15 +44,11 @@ interface UnifiedCard {
 
 /**
  * Bottom-docked HITL interaction card that overlays the composer slot for:
- * - Blocking tool/permission approvals (hot & cold)
+ * - Blocking tool/permission approvals (Pi approval-gate / confirm)
  * - Agent user_input questions (select & free text)
- * - Interactive workflow gates (e.g., plan_and_execute planner awaiting_input)
- * - Suspended / failed / crashed resumable checkpoints
  */
 export function InteractionBanner({
   liveInteractions,
-  pendingInterrupts,
-  resumable,
   children
 }: InteractionBannerProps): React.JSX.Element {
   const [customText, setCustomText] = useState('')
@@ -68,32 +61,23 @@ export function InteractionBanner({
   const inputRef = useRef<HTMLInputElement | null>(null)
 
   const submitting = useSessionStore((s) => s.submitting)
-  const completeAwaitingNode = useSessionStore((s) => s.completeAwaitingNode)
-  const resumeWithPrompt = useSessionStore((s) => s.resumeWithPrompt)
   const respondInteraction = useSessionStore((s) => s.respondInteraction)
-  const discardActiveThread = useSessionStore((s) => s.discardActiveThread)
 
   const cards = useMemo<UnifiedCard[]>(() => {
-    const buildInteractionCard = (
-      request: InteractionRequestEvent,
-      nodeId: string | null,
-      prefix: string
-    ): UnifiedCard => {
+    const activeLive = liveInteractions.filter((req) => !answeredRequestIds[req.request_id])
+    return activeLive.map<UnifiedCard>((request) => {
       const respond = (
         decision: 'approve' | 'deny' | 'cancel',
         value?: string,
         feedback?: string
       ): void => {
         setAnsweredRequestIds((prev) => ({ ...prev, [request.request_id]: true }))
-        void respondInteraction(
-          {
-            request_id: request.request_id,
-            decision,
-            value: value ?? null,
-            feedback: feedback ?? null
-          },
-          nodeId ?? undefined
-        )
+        void respondInteraction({
+          request_id: request.request_id,
+          decision,
+          value: value ?? null,
+          feedback: feedback ?? null
+        })
         setCustomText('')
       }
 
@@ -105,11 +89,10 @@ export function InteractionBanner({
           onSelect: () => respond('approve', opt)
         }))
         return {
-          id: `${prefix}:${request.request_id}`,
+          id: `live:${request.request_id}`,
           kind: 'user_input',
           title: request.title || request.message || '需要你的输入',
           subtitle: request.title && request.message ? request.message : undefined,
-          badge: nodeId ?? undefined,
           options: opts,
           inputPlaceholder: opts.length > 0 ? '或输入自定义回答...' : '输入你的回复...',
           submitLabel: '提交',
@@ -120,11 +103,10 @@ export function InteractionBanner({
       }
 
       return {
-        id: `${prefix}:${request.request_id}`,
+        id: `live:${request.request_id}`,
         kind: 'approval',
         title: request.title || '操作审批请求',
         subtitle: request.message || undefined,
-        badge: nodeId ?? undefined,
         toolPreview: request.tool_name
           ? { name: request.tool_name, arguments: request.arguments }
           : undefined,
@@ -149,111 +131,8 @@ export function InteractionBanner({
         submitLabel: '发送',
         onSubmitCustom: (text) => respond('deny', undefined, text)
       }
-    }
-
-    // 1. Live blocking interactions (hot path)
-    const activeLive = liveInteractions.filter(
-      (item) => !answeredRequestIds[item.request.request_id]
-    )
-    if (activeLive.length > 0) {
-      return activeLive.map((item) => buildInteractionCard(item.request, item.nodeId, 'live'))
-    }
-
-    if (!resumable || pendingInterrupts.length === 0) {
-      return []
-    }
-
-    // 2. Cold paused interrupts
-    return pendingInterrupts.map<UnifiedCard>((intr, idx) => {
-      if (intr.interaction) {
-        return buildInteractionCard(intr.interaction, intr.node_id, `cold:${idx}`)
-      }
-
-      if (intr.kind === 'awaiting_input') {
-        const isPlanner = intr.node_id === 'planner'
-        return {
-          id: `awaiting:${intr.interrupt_id ?? intr.node_id}:${idx}`,
-          kind: 'awaiting_input',
-          title: isPlanner ? '规划阶段等待确认' : `节点「${intr.node_id}」等待继续或收口`,
-          options: [
-            {
-              id: 'confirm',
-              label: isPlanner ? '确认计划并开始执行' : '完成当前阶段',
-              description: isPlanner
-                ? '锁定当前方案并自动进入执行阶段'
-                : '确认当前节点输出并推进工作流',
-              recommended: true,
-              onSelect: () => {
-                setCustomText('')
-                void completeAwaitingNode()
-              }
-            },
-            {
-              id: 'discard',
-              label: '放弃本轮',
-              description: '结束当前等待状态，不再继续执行',
-              onSelect: () => {
-                setCustomText('')
-                void discardActiveThread()
-              }
-            }
-          ],
-          inputPlaceholder: isPlanner
-            ? '提出修改意见，继续打磨计划...'
-            : '输入补充指令，继续微调当前阶段...',
-          submitLabel: '发送',
-          onSubmitCustom: (text) => {
-            setCustomText('')
-            void resumeWithPrompt(text)
-          }
-        }
-      }
-
-      return {
-        id: `recovery:${intr.interrupt_id ?? intr.node_id}:${idx}`,
-        kind: 'recovery',
-        title: `任务在节点「${intr.node_id}」暂停`,
-        subtitle: intr.failure?.message || '已保留断点与会话现场，可一键恢复继续执行或放弃本轮。',
-        badge: intr.kind,
-        options: [
-          {
-            id: 'resume',
-            label: '恢复继续',
-            description: '从当前断点恢复会话现场并继续执行',
-            recommended: true,
-            onSelect: () => {
-              setCustomText('')
-              void resumeWithPrompt('')
-            }
-          },
-          {
-            id: 'discard',
-            label: '放弃并收口',
-            description: '清理当前挂起状态并结束本轮任务',
-            onSelect: () => {
-              setCustomText('')
-              void discardActiveThread()
-            }
-          }
-        ],
-        inputPlaceholder: '可选：补充指令后恢复执行...',
-        submitLabel: '恢复',
-        onSubmitCustom: (text) => {
-          setCustomText('')
-          void resumeWithPrompt(text)
-        }
-      }
     })
-  }, [
-    liveInteractions,
-    answeredRequestIds,
-    resumable,
-    pendingInterrupts,
-    respondInteraction,
-    completeAwaitingNode,
-    discardActiveThread,
-    resumeWithPrompt
-  ])
+  }, [liveInteractions, answeredRequestIds, respondInteraction])
 
   const cardsSignature = cards.map((c) => c.id).join('|')
   const isCollapsed = collapsedSignature !== null && collapsedSignature === cardsSignature
@@ -265,7 +144,6 @@ export function InteractionBanner({
       ? Math.min(activeSelection.index, Math.max(0, current.options.length - 1))
       : 0
 
-  // Keyboard navigation (1-9 quick pick, ↑/↓ move, Enter confirm, ←/→ page, Esc collapse)
   useEffect(() => {
     if (!current || isCollapsed || submitting) return
 
@@ -332,7 +210,6 @@ export function InteractionBanner({
     return <>{children}</>
   }
 
-  // Collapsed state: slim restore bar above normal composer
   if (isCollapsed) {
     return (
       <div className="space-y-2">
@@ -369,7 +246,6 @@ export function InteractionBanner({
 
   return (
     <div className="care-fade-up rounded-[20px] bg-[var(--bg-surface)] shadow-[var(--shadow-composer)]">
-      {/* Header: title + optional pager + minimize */}
       <div className="flex items-start justify-between gap-3 px-5 pb-2.5 pt-4">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -382,11 +258,6 @@ export function InteractionBanner({
             <span className="text-body font-medium text-[var(--text-primary)]">
               {current.title}
             </span>
-            {current.badge && (
-              <span className="rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-caption text-[var(--text-secondary)]">
-                {current.badge}
-              </span>
-            )}
           </div>
           {current.subtitle && (
             <p className="mt-1 text-ui text-[var(--text-secondary)]">{current.subtitle}</p>
@@ -429,7 +300,6 @@ export function InteractionBanner({
         </div>
       </div>
 
-      {/* Tool call payload preview (for approval requests) */}
       {current.toolPreview && (
         <div className="mx-4 mb-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/75 px-3.5 py-2.5">
           <div className="font-mono text-code font-medium text-[var(--text-primary)]">
@@ -444,7 +314,6 @@ export function InteractionBanner({
         </div>
       )}
 
-      {/* Numbered interactive option rows */}
       {current.options.length > 0 && (
         <div className="space-y-0.5 px-3 pb-1">
           {current.options.map((opt, idx) => {
@@ -505,7 +374,6 @@ export function InteractionBanner({
         </div>
       )}
 
-      {/* Bottom free-text override / feedback row */}
       <div className="mx-3 mt-1 flex items-center gap-2.5 border-t border-[var(--border-hairline)] px-2 py-2.5">
         <Pencil className="h-4 w-4 shrink-0 text-[var(--text-muted)]" strokeWidth={1.65} />
         <input
