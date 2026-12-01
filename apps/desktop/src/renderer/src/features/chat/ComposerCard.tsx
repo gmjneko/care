@@ -60,7 +60,9 @@ export function ComposerCard({
   const setApprovalEnabled = useWorkbenchStore((s) => s.setApprovalEnabled)
   const setSettingsOpen = useWorkbenchStore((s) => s.setSettingsOpen)
 
-  const submitting = useSessionStore((s) => s.submitting)
+  const submitting = useSessionStore((s) =>
+    Boolean(s.activeSessionId && s.submittingSessionIds[s.activeSessionId])
+  )
   const submitPrompt = useSessionStore((s) => s.submitPrompt)
   const sendFollowUp = useSessionStore((s) => s.sendFollowUp)
   const sendSteer = useSessionStore((s) => s.sendSteer)

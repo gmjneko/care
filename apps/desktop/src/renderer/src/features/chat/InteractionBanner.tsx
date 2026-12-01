@@ -60,7 +60,9 @@ export function InteractionBanner({
   const [answeredRequestIds, setAnsweredRequestIds] = useState<Record<string, true>>({})
   const inputRef = useRef<HTMLInputElement | null>(null)
 
-  const submitting = useSessionStore((s) => s.submitting)
+  const submitting = useSessionStore((s) =>
+    Boolean(s.activeSessionId && s.submittingSessionIds[s.activeSessionId])
+  )
   const respondInteraction = useSessionStore((s) => s.respondInteraction)
 
   const cards = useMemo<UnifiedCard[]>(() => {

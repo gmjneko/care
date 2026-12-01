@@ -338,7 +338,10 @@ export function ConversationView(): React.JSX.Element {
 
       <div className="shrink-0 px-[30px] pb-3 pt-1">
         <div className="mx-auto max-w-[760px]">
-          <InteractionBanner liveInteractions={timeline.liveInteractions}>
+          <InteractionBanner
+            key={activeSessionId ?? 'none'}
+            liveInteractions={timeline.liveInteractions}
+          >
             <ComposerCard isRunning={isRunning} latestUsage={timeline.latestUsage} />
           </InteractionBanner>
           <div className="mt-1.5 text-center text-caption text-[var(--text-muted)]">

@@ -97,6 +97,7 @@ interface WorkbenchStoreState {
   setSearchQuery: (q: string) => void
 
   addWorkspace: (dir: string) => void
+  registerWorkspaces: (dirs: readonly string[]) => void
   setSelectedWorkspace: (dir: string | null) => void
   setSelectedProfile: (profile: string | null) => void
   setSelectedThinkingLevel: (level: ThinkingLevel | null) => void
@@ -180,6 +181,23 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       // Ignore
     }
     set({ savedWorkspaces: next, selectedWorkspaceDir: clean })
+  },
+
+  registerWorkspaces: (dirs) => {
+    const current = get().savedWorkspaces
+    const seen = new Set(current)
+    const added: string[] = []
+    for (const dir of dirs) {
+      const clean = dir.trim()
+      if (clean && !seen.has(clean)) {
+        seen.add(clean)
+        added.push(clean)
+      }
+    }
+    if (added.length === 0) return
+    const next = [...added, ...current]
+    persistWorkspaces(next)
+    set({ savedWorkspaces: next })
   },
 
   setSelectedWorkspace: (dir) => {
