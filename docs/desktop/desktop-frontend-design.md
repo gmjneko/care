@@ -29,7 +29,7 @@
 | :--- | :--- | :--- |
 | **Spring Boot 启动装配根 / `app.py`** | `app/` + `shell/`（工作台壳层） | 只负责布局骨架、主题、插槽渲染与依赖装配，**零具体业务代码**。 |
 | **Java SPI / `WorkflowRegistry` / `AdapterRegistry`** | **声明式贡献注册表**（`PageRegistry`、`InspectorWidgetRegistry`、`TimelineBlockRegistry`） | 左侧每一个功能页、右侧每一个抽屉卡片、对话中每一类特殊工具卡片都可独立解耦开发、按声明注册，**新增页面或右侧小卡片无需改动 Shell 代码**。 |
-| **CQRS / Event Sourcing 投影** | `projectEventsToTimeline(events)` 纯函数 | 历史回放（`GET /sessions/{id}/events`）与实时 SSE（`GET /sessions/{id}/stream`）走**同一套确定性状态归约**，彻底消除“实时流显示一套、重启后历史显示另一套”的分裂。 |
+| **CQRS / 统一时间线投影** | `projectSessionToTimeline(entries, liveEvents)` 纯函数 | 历史 `SessionEntry[]`（`GET /sessions/{id}/entries`）与实时 SSE（`GET /sessions/{id}/stream`）走**同一套确定性时间线投影**，重启前后展示一致。 |
 | **Control Plane / Execution Plane 隔离** | `Main`（系统/Sidecar） ↔ `Preload`（白名单 IPC） ↔ `Renderer`（沙箱 UI） | Renderer 严禁直接触碰 Node/FS/子进程；所有本地 AI 调用走统一 `RuntimeClient`，未来平滑切换至云端 Java 控制面。 |
 
 ### 1.3 极简设计门禁自检（Minimal Design Gate）
@@ -126,12 +126,12 @@
 | UI 元素 / 用户动作 | 底层接口 / 事件映射 | 说明 |
 | :--- | :--- | :--- |
 | 左侧栏加载项目与会话树 | `GET /sessions` | 按 `workspace_dir` 聚合为 `项目` 分组树，同时按 `updated_at` 渲染 `最近`；活跃会话显示进度状态（`status === 'running' \| 'waiting_interaction'`）。 |
-| 点开任意历史会话 | `GET /sessions/{id}` + `GET /sessions/{id}/events`（若仍活跃则续接 `GET /sessions/{id}/stream?after_seq=...`） | 历史回放与实时 SSE 走同一套 `projectEventsToTimeline()` 渲染，按会话单调 `seq` 去重排序。 |
-| 空态页 / 空闲态发送任务 | `POST /sessions/{id}/prompt`（新会话或已有会话续聊） | 携带 `prompt`、`workspace_dir`、`profile`、`thinking_level`、`approval_enabled`、`interaction_mode: "wait"`；返回 `202` 后立即挂载 `GET /sessions/{id}/stream`。 |
+| 点开任意历史会话 | `GET /sessions/{id}` + `GET /sessions/{id}/entries`（若仍活跃则按 `active_base_entry_seq` 截断并续接 `GET /sessions/{id}/stream`） | 历史 `SessionEntry[]` 与实时零损失 SSE 走同一套 `projectSessionToTimeline()` 渲染。 |
+| 空态页 / 空闲态发送任务 | `POST /sessions/{id}/start`（新会话或已有会话续聊） | 携带 `prompt`、`workspace_dir`、`profile`、`thinking_level`、`approval_enabled`、`interaction_mode: "wait"`；返回 `202` 后立即挂载 `GET /sessions/{id}/stream`。 |
 | 运行中按 `Enter` | `POST /sessions/{id}/follow-up` | 队列追加指令（`Enter 排队`）。 |
 | 运行中按 `⌘/Ctrl+Enter` | `POST /sessions/{id}/steer` | 实时插话纠偏（`⌘/Ctrl+Enter 插话`）。 |
-| 运行中点黑色方块按钮 `■` | `POST /sessions/{id}/abort` | 立即中止当前 Turn。 |
-| 阻塞型审批/提问卡（`interaction.request`） | `POST /sessions/{id}/interactions` | 卡片渲染完全由 `InteractionRequestEvent` 驱动，按 `request_id` 唤醒后端内存 Promise。 |
+| 运行中点黑色方块按钮 `■` | `POST /sessions/{id}/abort` | 立即中止当前执行。 |
+| 阻塞型审批/提问卡（`interaction.requested`） | `POST /sessions/{id}/interactions` | 卡片渲染完全由 `InteractionRequestEvent` 驱动，按 `request_id` 唤醒后端内存 Promise。 |
 | 输入框模型选择器 & 设置弹窗 | `GET /settings`、`PUT /settings`、`GET /skills` | 设置页修改模型 Profile 时遵循 `api_key` 三态协议（未改动省略保留、输入新值轮换、点清除传 `null`），前端永远不接触明文已存密钥。 |
 
 ### 3.3 视觉 Design Tokens（颜色 + 六级字号体系）
@@ -288,7 +288,7 @@ export interface InspectorWidgetContribution {
 
 ### 4.3 扩展点三：对话事件块渲染扩展（`TimelineBlockRegistry`）
 
-对话流中的工具调用卡片（`tool.started` / `tool.completed`）与交互卡片（`interaction.request`）默认走通用渲染器，同时预留按 `toolName` 注册专用卡片的接缝：
+对话流中的工具调用卡片（`tool.started` / `tool.ended`）与交互卡片（`interaction.requested`）默认走通用渲染器，同时预留按 `toolName` 注册专用卡片的接缝：
 - 默认渲染：折叠摘要行 + 展开后的参数 JSON / 实时终端输出流；
 - 专用渲染示例：`bash`（终端风格高亮）、`edit` / `write`（内联迷你 Diff 预览）、未来企业 MCP 表格工具（结构化草稿 Diff 审批卡）。
 
@@ -452,22 +452,21 @@ export interface CareDesktopBridge {
 
 ### 7.1 为何用 `fetch` + `ReadableStream` 而非浏览器原生 `EventSource`
 
-`agent-runtime` 的所有业务端点（含 `GET /runs/{run_id}/events`）均启用了 Bearer Token 鉴权（见 [deps.py](file:///Users/atri/DevLab/Agents/CARE/services/agent-runtime/src/agent_runtime/api/deps.py#L52-L70)）。浏览器原生 `EventSource` **不支持自定义 HTTP Header**（无法带 `Authorization: Bearer <token>`）。
+`agent-runtime` 的所有业务端点（含 `GET /sessions/{id}/stream`）均启用了 Bearer Token 鉴权（见 [server.ts](file:///Users/atri/DevLab/Agents/CARE/services/agent-runtime/src/server/server.ts)）。浏览器原生 `EventSource` **不支持自定义 HTTP Header**（无法带 `Authorization: Bearer <token>`）。
 
 因此 `sdk/runtime-client.ts` 采用原生 `fetch` + `ReadableStream` + 自研极简 `sse-parser.ts`：
 - 完整支持 `Authorization: Bearer` 与 `Last-Event-ID` 断线重连请求头；
 - 自动忽略 `: keepalive` 心跳注释帧；
-- 使用 `AbortController` 精确管理切换会话/卸载组件时的连接释放（且不会中止后台运行，完全匹配 `RunManager` 语义）。
+- 使用 `AbortController` 精确管理切换会话/卸载组件时的连接释放（且不会中止后台执行）。
 
-### 7.2 实时流与历史回放同源投影（`event-projection.ts`）
+### 7.2 实时流与历史回放统一投影（`event-projection.ts`）
 
 核心数据流如下：
 
 ```mermaid
 flowchart LR
-    Hist["GET /sessions/{id}/events<br/>（持久化非瞬时 RuntimeEvent[]）"] --> Merge["按会话单调 seq 有序合并去重"]
-    Live["GET /sessions/{id}/stream<br/>（SSE 实时流：含 delta 瞬时帧）"] --> Merge
-    Merge --> Proj["纯函数 projectEventsToTimeline()"]
+    Hist["GET /sessions/{id}/entries<br/>（SQLite / MySQL 持久化 SessionEntry[]）"] --> Proj["纯函数 projectSessionToTimeline(entries, liveEvents)"]
+    Live["GET /sessions/{id}/stream<br/>（SSE 零损失点分事件流：text.delta / tool.* / run.ended）"] --> Proj
     Proj --> View["ProjectedTurn[]<br/>• 用户消息气泡<br/>• Thinking 折叠段与耗时<br/>• ToolGroup 聚合计数（操作/读文件/命令）<br/>• Assistant Markdown 正文<br/>• PendingInteraction 内联审批卡<br/>• TokenUsage 汇总"]
 ```
 
@@ -475,9 +474,9 @@ flowchart LR
   - 工具名为 `read` / `grep` / `find` / `ls` 计入“已读取 N 个文件/检索”；
   - 工具名为 `bash` / `shell` 计入“已运行 N 条命令”；
   - 其余工具（`edit` / `write` / MCP 工具）计入“已执行 N 个操作”；
-  - 点击该摘要行即原地展开每条 `ToolStartedEvent` / `ToolOutputDeltaEvent` / `ToolCompletedEvent` 详情。
+  - 点击该摘要行即原地展开每条 `tool.started` / `tool.updated` / `tool.ended` 详情。
 - **高频流式增量性能优化**：
-  - `text.delta`、`thinking.delta`、`tool.output_delta` 在 `session-store` 的瞬时缓冲中按 **`requestAnimationFrame`（~16ms）合批提交**，避免高频 token 到达时每字符触发一次整页 React 重渲染与 Markdown 重新解析；
+  - `text.delta`、`thinking.delta`、`toolcall.delta`、`tool.updated` 在 `session-store` 的瞬时缓冲中按 **`requestAnimationFrame`（~16ms）合批提交**，避免高频 token 到达时每字符触发一次整页 React 重渲染与 Markdown 重新解析；
   - 已完成的历史轮次（`TurnCard`）采用 `React.memo` 隔离，流式输出只重绘最后一个活跃轮次。
 
 ### 7.3 跨语言契约同步（`contracts/codegen`）

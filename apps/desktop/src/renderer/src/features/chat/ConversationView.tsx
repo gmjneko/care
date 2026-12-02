@@ -11,7 +11,7 @@ import {
 } from 'lucide-react'
 import {
   formatDurationZh,
-  projectEventsToTimeline,
+  projectSessionToTimeline,
   type ProjectedTurn,
   type ProjectedTurnItem
 } from '@renderer/sdk/event-projection'
@@ -251,15 +251,10 @@ const TurnItem = memo(function TurnItem({
         {turn.items.length > 0 && <TurnItemList items={finalItem ? [finalItem] : turn.items} />}
         {finalItem && <ReplyActionBar content={finalItem.text} />}
 
-        {(turn.failure || turn.runtimeError) && (
+        {turn.error && (
           <div className="flex items-start gap-2 rounded-xl border border-[#f2c6c6] bg-[#fff5f5] px-3.5 py-2.5 text-ui text-[var(--status-danger)]">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <div>
-              <div className="font-medium">
-                {turn.failure?.failure_class || turn.runtimeError?.code}
-              </div>
-              <div className="mt-0.5">{turn.failure?.message || turn.runtimeError?.message}</div>
-            </div>
+            <div>{turn.error}</div>
           </div>
         )}
       </div>
@@ -269,14 +264,18 @@ const TurnItem = memo(function TurnItem({
 
 export function ConversationView(): React.JSX.Element {
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
-  const events = useSessionStore((s) => s.events)
+  const entries = useSessionStore((s) => s.entries)
+  const liveEvents = useSessionStore((s) => s.liveEvents)
   const isStreaming = useSessionStore((s) => s.isStreaming)
   const loadingSession = useSessionStore((s) => s.loadingSession)
   const error = useSessionStore((s) => s.error)
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
   const positionedSessionRef = useRef<string | null>(null)
-  const timeline = useMemo(() => projectEventsToTimeline(events), [events])
+  const timeline = useMemo(
+    () => projectSessionToTimeline(entries, liveEvents),
+    [entries, liveEvents]
+  )
 
   const isRunning = isStreaming || timeline.isRunning
 
@@ -303,7 +302,13 @@ export function ConversationView(): React.JSX.Element {
     if (distanceFromBottom < 180) {
       el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
     }
-  }, [activeSessionId, loadingSession, events.length, timeline.liveInteractions.length])
+  }, [
+    activeSessionId,
+    loadingSession,
+    entries.length,
+    liveEvents.length,
+    timeline.liveInteractions.length
+  ])
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">

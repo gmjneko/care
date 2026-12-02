@@ -5,11 +5,12 @@ import type {
   InteractionResponse,
   LocalSettingsResponse,
   LocalSettingsUpdate,
-  PromptAcceptedResponse,
-  PromptSessionRequest,
   RuntimeEvent,
   SessionSummary,
-  SkillInfo
+  SkillInfo,
+  StartSessionRequest,
+  StartSessionResponse,
+  StoredSessionEntry
 } from './runtime-types'
 
 export class RuntimeApiError extends Error {
@@ -74,21 +75,28 @@ export class RuntimeClient {
     return this.request<void>('DELETE', `/sessions/${encodeURIComponent(sessionId)}`)
   }
 
-  public getSessionEvents(sessionId: string, afterSeq?: number): Promise<RuntimeEvent[]> {
-    const suffix = afterSeq && afterSeq > 0 ? `?after_seq=${afterSeq}` : ''
-    return this.request<RuntimeEvent[]>(
+  public getSessionEntries(
+    sessionId: string,
+    options?: { afterSeq?: number; beforeSeq?: number }
+  ): Promise<StoredSessionEntry[]> {
+    const query = new URLSearchParams()
+    if (options?.afterSeq !== undefined && options.afterSeq > 0) {
+      query.set('after_seq', String(options.afterSeq))
+    }
+    if (options?.beforeSeq !== undefined) {
+      query.set('before_seq', String(options.beforeSeq))
+    }
+    const suffix = query.toString() ? `?${query.toString()}` : ''
+    return this.request<StoredSessionEntry[]>(
       'GET',
-      `/sessions/${encodeURIComponent(sessionId)}/events${suffix}`
+      `/sessions/${encodeURIComponent(sessionId)}/entries${suffix}`
     )
   }
 
-  public promptSession(
-    sessionId: string,
-    body: PromptSessionRequest
-  ): Promise<PromptAcceptedResponse> {
-    return this.request<PromptAcceptedResponse>(
+  public startSession(sessionId: string, body: StartSessionRequest): Promise<StartSessionResponse> {
+    return this.request<StartSessionResponse>(
       'POST',
-      `/sessions/${encodeURIComponent(sessionId)}/prompt`,
+      `/sessions/${encodeURIComponent(sessionId)}/start`,
       { body }
     )
   }
@@ -181,7 +189,7 @@ export class RuntimeClient {
             for (const frame of parser.feed(text)) {
               const ev = JSON.parse(frame.data) as RuntimeEvent
               if (ev.seq > lastSeq) lastSeq = ev.seq
-              if (TERMINAL_EVENT_TYPES.has(ev.payload.type)) sawTerminal = true
+              if (TERMINAL_EVENT_TYPES.has(ev.event.type)) sawTerminal = true
               options.onEvent(ev)
             }
           }
@@ -189,7 +197,7 @@ export class RuntimeClient {
           for (const frame of [...parser.feed(remaining), ...parser.flush()]) {
             const ev = JSON.parse(frame.data) as RuntimeEvent
             if (ev.seq > lastSeq) lastSeq = ev.seq
-            if (TERMINAL_EVENT_TYPES.has(ev.payload.type)) sawTerminal = true
+            if (TERMINAL_EVENT_TYPES.has(ev.event.type)) sawTerminal = true
             options.onEvent(ev)
           }
         } finally {

@@ -14,7 +14,7 @@
   "dependencies": {
     "@care/protocol": "workspace:*",
     "@hono/node-server": "^1.14.1",
-    "@mariozechner/pi-coding-agent": "latest",
+    "@earendil-works/pi-coding-agent": "^1.7.0",
     "hono": "^4.7.10",
     "zod": "^4.1.12"
   },

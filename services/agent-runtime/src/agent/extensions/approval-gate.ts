@@ -1,4 +1,4 @@
-import type { ExtensionFactory } from '@mariozechner/pi-coding-agent'
+import type { ExtensionFactory } from '@earendil-works/pi-coding-agent'
 import type { CareExtensionContext } from './index.ts'
 
 const APPROVAL_REQUIRED_TOOLS = new Set(['bash', 'edit', 'write'])
@@ -10,7 +10,7 @@ const APPROVAL_REQUIRED_TOOLS = new Set(['bash', 'edit', 'write'])
 export function createApprovalGateExtension(ctx: CareExtensionContext): ExtensionFactory {
     return (pi) => {
         pi.on('tool_call', async (event) => {
-            if (!ctx.getTurnFlags().approvalEnabled) {
+            if (!ctx.approvalEnabled) {
                 return undefined
             }
             if (!APPROVAL_REQUIRED_TOOLS.has(event.toolName)) {

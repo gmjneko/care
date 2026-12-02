@@ -4,26 +4,25 @@ import { cors } from 'hono/cors'
 import { streamSSE } from 'hono/streaming'
 import {
     MessageControlRequestSchema,
-    PromptSessionRequestSchema,
     RespondInteractionRequestSchema,
+    StartSessionRequestSchema,
     type HealthResponse
 } from '@care/protocol'
 import { ZodError } from 'zod'
-import type { ServerConfig } from './config.ts'
-import { InvalidInputError, RuntimeAppError, UnauthorizedError } from './errors.ts'
-import { redactSensitiveText } from './redaction.ts'
-import type { SessionService } from './runtime/session-service.ts'
+import type { AgentRuntime } from '../agent/runtime.ts'
 import {
     loadLocalSettings,
     mergeSettingsUpdate,
     saveLocalSettings,
     toSettingsResponse
-} from './settings.ts'
-import { discoverLocalSkills } from './skills.ts'
+} from '../local/settings.ts'
+import { discoverLocalSkills } from '../local/skills.ts'
+import type { ServerConfig } from './config.ts'
+import { InvalidInputError, RuntimeAppError, UnauthorizedError } from './errors.ts'
 
 export interface CreateRuntimeAppOptions {
     config: ServerConfig
-    sessionService: SessionService
+    runtime: AgentRuntime
 }
 
 function safeTokenEquals(actual: string, expected: string): boolean {
@@ -33,16 +32,11 @@ function safeTokenEquals(actual: string, expected: string): boolean {
     return timingSafeEqual(a, b)
 }
 
-function resolveAfterSeq(queryVal: string | undefined, headerVal: string | undefined): number {
-    const raw = queryVal ?? headerVal
-    if (raw === undefined || raw.trim() === '') {
-        return 0
-    }
+function parseOptionalSeq(raw: string | undefined, name: string): number | undefined {
+    if (raw === undefined || raw.trim() === '') return undefined
     const parsed = Number.parseInt(raw.trim(), 10)
     if (!Number.isInteger(parsed) || parsed < 0 || String(parsed) !== raw.trim()) {
-        throw new InvalidInputError(
-            `Invalid cursor value '${raw}': expected a non-negative integer`
-        )
+        throw new InvalidInputError(`Invalid ${name} '${raw}': expected a non-negative integer`)
     }
     return parsed
 }
@@ -55,7 +49,7 @@ async function readJsonBody(c: { req: { json: () => Promise<unknown> } }): Promi
     }
 }
 
-export function createRuntimeApp({ config, sessionService }: CreateRuntimeAppOptions): Hono {
+export function createRuntimeApp({ config, runtime }: CreateRuntimeAppOptions): Hono {
     const app = new Hono()
 
     app.use(
@@ -77,12 +71,7 @@ export function createRuntimeApp({ config, sessionService }: CreateRuntimeAppOpt
     app.onError((err, c) => {
         if (err instanceof RuntimeAppError) {
             return c.json(
-                {
-                    error: {
-                        code: err.code,
-                        message: redactSensitiveText(err.message)
-                    }
-                },
+                { error: { code: err.code, message: err.message } },
                 err.statusCode as 400 | 401 | 404 | 409
             )
         }
@@ -90,19 +79,12 @@ export function createRuntimeApp({ config, sessionService }: CreateRuntimeAppOpt
             const msg = err.issues
                 .map((i) => (i.path.length > 0 ? `${i.path.join('.')}: ${i.message}` : i.message))
                 .join('; ')
-            return c.json(
-                { error: { code: 'validation_error', message: redactSensitiveText(msg) } },
-                422
-            )
+            return c.json({ error: { code: 'validation_error', message: msg } }, 422)
         }
-        const fallback = err instanceof Error ? err.message : String(err)
-        return c.json(
-            { error: { code: 'internal_error', message: redactSensitiveText(fallback) } },
-            500
-        )
+        const message = err instanceof Error ? err.message : String(err)
+        return c.json({ error: { code: 'internal_error', message } }, 500)
     })
 
-    // Unauthenticated health probe
     app.get('/healthz', (c) => {
         const body: HealthResponse = {
             status: 'ok',
@@ -113,7 +95,6 @@ export function createRuntimeApp({ config, sessionService }: CreateRuntimeAppOpt
         return c.json(body)
     })
 
-    // Bearer token auth middleware for all operational endpoints
     app.use('*', async (c, next) => {
         if (c.req.path === '/healthz' || c.req.method === 'OPTIONS') {
             return next()
@@ -129,7 +110,7 @@ export function createRuntimeApp({ config, sessionService }: CreateRuntimeAppOpt
     })
 
     // --- Sessions ---
-    app.get('/sessions', (c) => {
+    app.get('/sessions', async (c) => {
         const workspaceDir = c.req.query('workspace_dir') ?? null
         const limitRaw = c.req.query('limit')
         let limit = 50
@@ -140,28 +121,33 @@ export function createRuntimeApp({ config, sessionService }: CreateRuntimeAppOpt
             }
             limit = parsed
         }
-        return c.json(sessionService.list({ workspaceDir, limit }))
+        return c.json(await runtime.list({ workspaceDir, limit }))
     })
 
-    app.get('/sessions/:sessionId', (c) => {
-        return c.json(sessionService.get(c.req.param('sessionId')))
+    app.get('/sessions/:sessionId', async (c) => {
+        return c.json(await runtime.get(c.req.param('sessionId')))
     })
 
     app.delete('/sessions/:sessionId', async (c) => {
-        await sessionService.delete(c.req.param('sessionId'))
+        await runtime.delete(c.req.param('sessionId'))
         return c.body(null, 204)
     })
 
-    app.get('/sessions/:sessionId/events', (c) => {
-        const afterSeq = resolveAfterSeq(c.req.query('after_seq'), undefined)
-        return c.json(sessionService.getEvents(c.req.param('sessionId'), afterSeq))
+    app.get('/sessions/:sessionId/entries', async (c) => {
+        const afterSeq = parseOptionalSeq(c.req.query('after_seq'), 'after_seq')
+        const beforeSeq = parseOptionalSeq(c.req.query('before_seq'), 'before_seq')
+        return c.json(
+            await runtime.getEntries(c.req.param('sessionId'), { afterSeq, beforeSeq })
+        )
     })
 
-    app.get('/sessions/:sessionId/stream', (c) => {
+    app.get('/sessions/:sessionId/stream', async (c) => {
         const sessionId = c.req.param('sessionId')
-        const afterSeq = resolveAfterSeq(c.req.query('after_seq'), c.req.header('Last-Event-ID'))
+        const afterSeq =
+            parseOptionalSeq(c.req.query('after_seq') ?? c.req.header('Last-Event-ID'), 'after_seq') ??
+            0
         const controller = new AbortController()
-        const stream = sessionService.subscribe(sessionId, afterSeq, controller.signal)
+        const stream = await runtime.subscribe(sessionId, afterSeq, controller.signal)
 
         return streamSSE(c, async (sse) => {
             sse.onAbort(() => controller.abort())
@@ -176,7 +162,7 @@ export function createRuntimeApp({ config, sessionService }: CreateRuntimeAppOpt
                     if (controller.signal.aborted) break
                     await sse.writeSSE({
                         id: String(ev.seq),
-                        event: ev.payload.type,
+                        event: ev.event.type,
                         data: JSON.stringify(ev)
                     })
                 }
@@ -186,33 +172,32 @@ export function createRuntimeApp({ config, sessionService }: CreateRuntimeAppOpt
         })
     })
 
-    app.post('/sessions/:sessionId/prompt', async (c) => {
-        const raw = await readJsonBody(c)
-        const parsed = PromptSessionRequestSchema.parse(raw)
-        const accepted = await sessionService.prompt(c.req.param('sessionId'), parsed)
+    app.post('/sessions/:sessionId/start', async (c) => {
+        const parsed = StartSessionRequestSchema.parse(await readJsonBody(c))
+        const accepted = await runtime.start(c.req.param('sessionId'), parsed)
         return c.json(accepted, 202)
     })
 
     app.post('/sessions/:sessionId/steer', async (c) => {
         const body = MessageControlRequestSchema.parse(await readJsonBody(c))
-        await sessionService.steer(c.req.param('sessionId'), body.message)
+        await runtime.steer(c.req.param('sessionId'), body.message)
         return c.body(null, 204)
     })
 
     app.post('/sessions/:sessionId/follow-up', async (c) => {
         const body = MessageControlRequestSchema.parse(await readJsonBody(c))
-        await sessionService.followUp(c.req.param('sessionId'), body.message)
+        await runtime.followUp(c.req.param('sessionId'), body.message)
         return c.body(null, 204)
     })
 
     app.post('/sessions/:sessionId/abort', async (c) => {
-        await sessionService.abort(c.req.param('sessionId'))
+        await runtime.abort(c.req.param('sessionId'))
         return c.body(null, 204)
     })
 
     app.post('/sessions/:sessionId/interactions', async (c) => {
         const body = RespondInteractionRequestSchema.parse(await readJsonBody(c))
-        sessionService.respondInteraction(c.req.param('sessionId'), body.response)
+        await runtime.respondInteraction(c.req.param('sessionId'), body.response)
         return c.body(null, 204)
     })
 
@@ -236,8 +221,6 @@ export function createRuntimeApp({ config, sessionService }: CreateRuntimeAppOpt
         }
     }
 
-    let settingsWriteQueue: Promise<void> = Promise.resolve()
-
     app.get('/settings', (c) => {
         requireLocalMode()
         return c.json(toSettingsResponse(loadLocalSettings(config.careHome)))
@@ -246,16 +229,10 @@ export function createRuntimeApp({ config, sessionService }: CreateRuntimeAppOpt
     app.put('/settings', async (c) => {
         requireLocalMode()
         const raw = await readJsonBody(c)
-        let savedResponse: ReturnType<typeof toSettingsResponse> | null = null
-        const task = settingsWriteQueue.then(() => {
-            const existing = loadLocalSettings(config.careHome)
-            const updated = mergeSettingsUpdate(existing, raw)
-            saveLocalSettings(updated, config.careHome)
-            savedResponse = toSettingsResponse(updated)
-        })
-        settingsWriteQueue = task.catch(() => undefined)
-        await task
-        return c.json(savedResponse!)
+        const existing = loadLocalSettings(config.careHome)
+        const updated = mergeSettingsUpdate(existing, raw)
+        saveLocalSettings(updated, config.careHome)
+        return c.json(toSettingsResponse(updated))
     })
 
     return app

@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { loadSkillsFromDir } from '@mariozechner/pi-coding-agent'
+import { loadSkillsFromDir } from '@earendil-works/pi-coding-agent'
 import type { SkillInfo } from '@care/protocol'
 import { globalSkillsDirPath } from './paths.ts'
 

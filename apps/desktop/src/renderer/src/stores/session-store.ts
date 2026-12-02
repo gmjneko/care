@@ -1,10 +1,11 @@
 import { create } from 'zustand'
-import { mergeCanonicalEvents } from '@renderer/sdk/event-projection'
+import { mergeRuntimeEvents } from '@renderer/sdk/event-projection'
 import type {
   InteractionResponse,
   RuntimeEvent,
   SessionStatus,
-  SessionSummary
+  SessionSummary,
+  StoredSessionEntry
 } from '@renderer/sdk/runtime-types'
 import { useRuntimeStore } from './runtime-store'
 import { useWorkbenchStore } from './workbench-store'
@@ -19,7 +20,8 @@ interface SessionStoreState {
   activeSessionId: string | null
   activeWorkspaceDir: string | null
   isStreaming: boolean
-  events: RuntimeEvent[]
+  entries: StoredSessionEntry[]
+  liveEvents: RuntimeEvent[]
   loadingSession: boolean
   submittingSessionIds: Record<string, true>
   error: string | null
@@ -61,23 +63,17 @@ function upsertSessionSummary(
   return next
 }
 
-/**
- * Resolve the SSE resume cursor for an active session whose persisted events were just
- * fetched from SQLite. Rewinding to just before the unfinished turn's `turn.started`
- * lets the runtime replay all buffered ephemeral deltas (`text.delta`, `thinking.delta`,
- * `tool.output_delta`) even when persisted events occurred mid-turn.
- */
-function resolveActiveStreamAfterSeq(events: readonly RuntimeEvent[]): number {
-  const completedTurnIds = new Set<string>()
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    const ev = events[i]
-    if (ev.payload.type === 'turn.completed' || ev.payload.type === 'runtime.error') {
-      completedTurnIds.add(ev.turn_id)
-    } else if (ev.payload.type === 'turn.started' && !completedTurnIds.has(ev.turn_id)) {
-      return Math.max(0, ev.seq - 1)
-    }
-  }
-  return events.length > 0 ? events[events.length - 1].seq : 0
+const HIGH_FREQUENCY_EVENTS = new Set<string>([
+  'text.delta',
+  'thinking.delta',
+  'toolcall.delta',
+  'message.updated',
+  'tool.updated',
+  'tool.bash_delta'
+])
+
+function isHighFrequencyEvent(ev: RuntimeEvent): boolean {
+  return HIGH_FREQUENCY_EVENTS.has(ev.event.type)
 }
 
 function scheduleFrame(cb: () => void): FrameHandle {
@@ -163,7 +159,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
     const batch = pendingEventsBuffer
     pendingEventsBuffer = []
     set((s) =>
-      isCurrentView(epoch, sessionId) ? { events: mergeCanonicalEvents(s.events, batch) } : s
+      isCurrentView(epoch, sessionId) ? { liveEvents: mergeRuntimeEvents(s.liveEvents, batch) } : s
     )
   }
 
@@ -171,7 +167,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
     if (!isCurrentView(epoch, sessionId) || ev.session_id !== sessionId) return
     pendingBufferEpoch = epoch
     pendingEventsBuffer.push(ev)
-    if (!ev.is_ephemeral) {
+    if (!isHighFrequencyEvent(ev)) {
       flushBufferedEvents(epoch, sessionId)
       return
     }
@@ -204,7 +200,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
     }
   }
 
-  const attachSessionStream = (sessionId: string, epoch: number, afterSeq = 0): void => {
+  const attachSessionStream = (sessionId: string, epoch: number): void => {
     if (!isCurrentView(epoch, sessionId)) return
     cancelActiveStream()
     const client = useRuntimeStore.getState().client
@@ -212,18 +208,18 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
 
     const controller = new AbortController()
     activeAbortController = controller
-    set({ isStreaming: true, error: null })
+    set({ isStreaming: true, liveEvents: [], error: null })
     syncBackgroundPolling()
 
     void client.streamSessionEvents(sessionId, {
-      afterSeq,
+      afterSeq: 0,
       signal: controller.signal,
       onEvent: (ev) => {
         if (!isCurrentView(epoch, sessionId)) return
         enqueueEvent(epoch, sessionId, ev)
         if (
-          (ev.payload.type === 'interaction.request' && ev.payload.blocking) ||
-          ev.payload.type === 'interaction.resolved'
+          (ev.event.type === 'interaction.requested' && ev.event.blocking) ||
+          ev.event.type === 'interaction.resolved'
         ) {
           void fetchSessions(false)
         }
@@ -238,26 +234,21 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
         if (!isCurrentView(epoch, sessionId)) return
         flushBufferedEvents(epoch, sessionId)
         try {
-          const latest = await client.getSession(sessionId)
+          const [latest, freshEntries] = await Promise.all([
+            client.getSession(sessionId),
+            client.getSessionEntries(sessionId)
+          ])
           if (!isCurrentView(epoch, sessionId)) return
           const active = isActiveStatus(latest.status)
-          const curEvents = get().events
-          const lastLocalSeq = curEvents.length > 0 ? curEvents[curEvents.length - 1].seq : 0
-
-          if (!active && latest.last_seq > lastLocalSeq) {
-            const tail = await client.getSessionEvents(sessionId, lastLocalSeq)
-            if (!isCurrentView(epoch, sessionId)) return
-            set((s) => ({
-              events: mergeCanonicalEvents(s.events, tail),
-              isStreaming: false,
-              sessions: upsertSessionSummary(s.sessions, latest)
-            }))
-          } else {
-            set((s) => ({
-              isStreaming: active,
-              sessions: upsertSessionSummary(s.sessions, latest)
-            }))
-          }
+          set((s) => ({
+            entries:
+              active && latest.active_base_entry_seq !== null
+                ? freshEntries.filter((row) => row.seq <= latest.active_base_entry_seq!)
+                : freshEntries,
+            liveEvents: active ? s.liveEvents : [],
+            isStreaming: active,
+            sessions: upsertSessionSummary(s.sessions, latest)
+          }))
         } catch {
           if (isCurrentView(epoch, sessionId)) {
             set({ isStreaming: false })
@@ -274,7 +265,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
     activeSessionId: null,
     activeWorkspaceDir: null,
     isStreaming: false,
-    events: [],
+    entries: [],
+    liveEvents: [],
     loadingSession: false,
     submittingSessionIds: {},
     error: null,
@@ -292,7 +284,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
         activeWorkspaceDir: null,
         isStreaming: false,
         loadingSession: false,
-        events: [],
+        entries: [],
+        liveEvents: [],
         error: null
       })
       syncBackgroundPolling()
@@ -314,42 +307,34 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
         activeWorkspaceDir: session.workspace_dir,
         isStreaming: isActiveStatus(session.status),
         loadingSession: true,
-        events: [],
+        entries: [],
+        liveEvents: [],
         error: null
       })
 
       try {
-        let [events, latest] = await Promise.all([
-          client.getSessionEvents(session.session_id),
-          client.getSession(session.session_id)
-        ])
+        const latest = await client.getSession(session.session_id)
         if (!isCurrentView(epoch, session.session_id)) return
 
-        let active = isActiveStatus(latest.status)
-        let lastSeq = events.length > 0 ? events[events.length - 1].seq : 0
-
-        // Reconcile snapshot skew between concurrent getSessionEvents and getSession calls.
-        if (!active && lastSeq > latest.last_seq) {
-          latest = await client.getSession(session.session_id)
-          if (!isCurrentView(epoch, session.session_id)) return
-          active = isActiveStatus(latest.status)
-        }
-        if (!active && latest.last_seq > lastSeq) {
-          const tail = await client.getSessionEvents(session.session_id, lastSeq)
-          if (!isCurrentView(epoch, session.session_id)) return
-          events = mergeCanonicalEvents(events, tail)
-          lastSeq = events.length > 0 ? events[events.length - 1].seq : 0
-        }
+        const active = isActiveStatus(latest.status)
+        const entries = await client.getSessionEntries(
+          session.session_id,
+          active && latest.active_base_entry_seq !== null
+            ? { beforeSeq: latest.active_base_entry_seq }
+            : undefined
+        )
+        if (!isCurrentView(epoch, session.session_id)) return
 
         set((s) => ({
-          events,
+          entries,
+          liveEvents: [],
           isStreaming: active,
           loadingSession: false,
           sessions: upsertSessionSummary(s.sessions, latest)
         }))
 
         if (active) {
-          attachSessionStream(session.session_id, epoch, resolveActiveStreamAfterSeq(events))
+          attachSessionStream(session.session_id, epoch)
         } else {
           syncBackgroundPolling()
         }
@@ -386,9 +371,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
       const sessionId = state.activeSessionId || createSessionId()
       if (state.submittingSessionIds[sessionId]) return
 
-      const prevLastSeq =
-        !isNewSession && state.events.length > 0 ? state.events[state.events.length - 1].seq : 0
-
       if (isNewSession) {
         viewEpoch += 1
         cancelActiveStream()
@@ -400,12 +382,14 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
         error: null,
         activeSessionId: sessionId,
         activeWorkspaceDir: workspaceDir,
-        ...(isNewSession ? { events: [], isStreaming: false, loadingSession: false } : {})
+        ...(isNewSession
+          ? { entries: [], liveEvents: [], isStreaming: false, loadingSession: false }
+          : {})
       }))
       syncBackgroundPolling()
 
       try {
-        await client.promptSession(sessionId, {
+        await client.startSession(sessionId, {
           prompt: trimmed,
           workspace_dir: workspaceDir,
           profile: wb.selectedProfile,
@@ -418,7 +402,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
           submittingSessionIds: omitSessionFlag(s.submittingSessionIds, sessionId)
         }))
         if (isCurrentView(epoch, sessionId)) {
-          attachSessionStream(sessionId, epoch, prevLastSeq)
+          attachSessionStream(sessionId, epoch)
         }
         void fetchSessions(false)
       } catch (err) {

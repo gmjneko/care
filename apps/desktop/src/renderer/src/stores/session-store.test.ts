@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { projectEventsToTimeline } from '@renderer/sdk/event-projection'
+import { projectSessionToTimeline } from '@renderer/sdk/event-projection'
 import { RuntimeClient } from '@renderer/sdk/runtime-client'
-import type { RuntimeEvent, SessionSummary } from '@renderer/sdk/runtime-types'
+import type { RuntimeEvent, SessionSummary, StoredSessionEntry } from '@renderer/sdk/runtime-types'
 import { useRuntimeStore } from './runtime-store'
 import { useSessionStore } from './session-store'
 import { useWorkbenchStore } from './workbench-store'
@@ -28,29 +28,46 @@ function makeSummary(sessionId: string, overrides: Partial<SessionSummary> = {})
     workspace_dir: overrides.workspace_dir ?? `/workspace/${sessionId}`,
     title: overrides.title ?? `Task ${sessionId}`,
     status: overrides.status ?? 'idle',
-    last_seq: overrides.last_seq ?? 0,
+    leaf_id: overrides.leaf_id ?? null,
+    active_base_entry_seq: overrides.active_base_entry_seq ?? null,
     created_at: '2026-12-01T10:00:00.000Z',
     updated_at: '2026-12-01T10:00:00.000Z',
     ...overrides
   }
 }
 
-function makeEvent(
-  sessionId: string,
+function makeEntry(
   seq: number,
-  payload: RuntimeEvent['payload'],
-  turnId = 'turn-1'
-): RuntimeEvent {
+  id: string,
+  role: 'user' | 'assistant',
+  text: string
+): StoredSessionEntry {
+  return {
+    seq,
+    entry: {
+      id,
+      parentId: null,
+      timestamp: `2026-12-01T10:00:${String(seq).padStart(2, '0')}.000Z`,
+      type: 'message',
+      message:
+        role === 'user'
+          ? { role: 'user', content: text, timestamp: 1764583200000 + seq * 1000 }
+          : {
+              role: 'assistant',
+              content: [{ type: 'text', text }],
+              stopReason: 'stop',
+              timestamp: 1764583200000 + seq * 1000
+            }
+    }
+  }
+}
+
+function makeEvent(sessionId: string, seq: number, event: RuntimeEvent['event']): RuntimeEvent {
   return {
     seq,
     timestamp: `2026-12-01T10:00:${String(seq).padStart(2, '0')}.000Z`,
     session_id: sessionId,
-    turn_id: turnId,
-    is_ephemeral:
-      payload.type === 'text.delta' ||
-      payload.type === 'thinking.delta' ||
-      payload.type === 'tool.output_delta',
-    payload
+    event
   }
 }
 
@@ -87,7 +104,7 @@ function createSseChannel(signal?: AbortSignal | null): SseChannel {
               try {
                 controller.error(new DOMException('Aborted', 'AbortError'))
               } catch {
-                // Ignore if already closed
+                // Ignore
               }
             }
           },
@@ -107,7 +124,7 @@ function createSseChannel(signal?: AbortSignal | null): SseChannel {
     }),
     push(ev) {
       if (closed || !controllerRef) return
-      const frame = `id: ${ev.seq}\nevent: ${ev.payload.type}\ndata: ${JSON.stringify(ev)}\n\n`
+      const frame = `id: ${ev.seq}\nevent: ${ev.event.type}\ndata: ${JSON.stringify(ev)}\n\n`
       controllerRef.enqueue(encoder.encode(frame))
     },
     close() {
@@ -119,586 +136,295 @@ function createSseChannel(signal?: AbortSignal | null): SseChannel {
   }
 }
 
-type FakeFetchHandler = (
-  method: string,
-  url: URL,
-  init?: RequestInit
-) => Response | Promise<Response>
-
-function installFakeRuntimeFetch(handler: FakeFetchHandler): void {
-  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
-    const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-    const url = new URL(rawUrl)
-    const method = (init?.method ?? 'GET').toUpperCase()
-    return handler(method, url, init)
-  })
-  useRuntimeStore.setState({
-    client: new RuntimeClient({ baseUrl: 'http://127.0.0.1:9999', authToken: null })
-  })
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve()
+  await new Promise((r) => setTimeout(r, 15))
 }
 
-async function waitForCondition(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (predicate()) return
-    await new Promise((r) => setTimeout(r, 15))
-  }
-  throw new Error('Timed out waiting for condition')
-}
+describe('useSessionStore async races, session switching, and live stream sync', () => {
+  const originalFetch = globalThis.fetch
 
-beforeEach(() => {
-  useSessionStore.setState({
-    sessions: [],
-    activeSessionId: null,
-    activeWorkspaceDir: null,
-    isStreaming: false,
-    events: [],
-    loadingSession: false,
-    submittingSessionIds: {},
-    error: null
-  })
-  useSessionStore.getState().startNewTask()
-  useWorkbenchStore.setState({
-    activePageId: 'chat',
-    savedWorkspaces: [],
-    selectedWorkspaceDir: null,
-    selectedProfile: null,
-    selectedThinkingLevel: null,
-    approvalEnabled: false
-  })
-  useRuntimeStore.setState({ client: null })
-})
-
-afterEach(() => {
-  useSessionStore.setState({
-    sessions: [],
-    isStreaming: false,
-    submittingSessionIds: {}
-  })
-  useSessionStore.getState().startNewTask()
-  useRuntimeStore.setState({ client: null })
-  vi.unstubAllGlobals()
-  vi.useRealTimers()
-})
-
-describe('useSessionStore multi-session concurrency', () => {
-  it('switching to session B while session A submitPrompt is in-flight must not hijack B stream, workspace, or error', async () => {
-    const promptAGate = createDeferred<void>()
-    const streamBConnected = createDeferred<void>()
-    let streamBChannel: SseChannel | null = null
-    let streamAConnectCount = 0
-
-    const sessionA = makeSummary('sess-a', { workspace_dir: '/ws/a', status: 'idle' })
-    const sessionB = makeSummary('sess-b', {
-      workspace_dir: '/ws/b',
-      status: 'running',
-      last_seq: 1
+  beforeEach(() => {
+    useSessionStore.getState().startNewTask()
+    useSessionStore.setState({
+      sessions: [],
+      activeSessionId: null,
+      activeWorkspaceDir: null,
+      isStreaming: false,
+      entries: [],
+      liveEvents: [],
+      loadingSession: false,
+      submittingSessionIds: {},
+      error: null
     })
+    useWorkbenchStore.setState({
+      selectedWorkspaceDir: null,
+      savedWorkspaces: [],
+      selectedProfile: null,
+      selectedThinkingLevel: null,
+      approvalEnabled: false,
+      activePageId: 'chat'
+    })
+    useRuntimeStore.setState({
+      client: new RuntimeClient({ baseUrl: 'http://127.0.0.1:9999', authToken: 'tok' }),
+      connection: {
+        baseUrl: 'http://127.0.0.1:9999',
+        authToken: 'tok',
+        status: 'ready',
+        mode: 'managed',
+        error: null
+      }
+    })
+  })
 
-    installFakeRuntimeFetch(async (method, url, init) => {
-      if (method === 'GET' && url.pathname === '/sessions') {
-        return jsonResponse([sessionA, sessionB])
+  afterEach(() => {
+    useSessionStore.getState().startNewTask()
+    globalThis.fetch = originalFetch
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('switching to session B while session A submitPrompt is in-flight must not hijack B stream, workspace, or error', async () => {
+    const promptADeferred = createDeferred<Response>()
+    const streamCalls: string[] = []
+    const entriesB: StoredSessionEntry[] = [makeEntry(1, 'eb-1', 'user', 'Hello B')]
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+
+      if (url.endsWith('/sessions/sess-A/start') && method === 'POST') {
+        return promptADeferred.promise
       }
-      if (method === 'POST' && url.pathname === '/sessions/sess-a/prompt') {
-        await promptAGate.promise
-        sessionA.status = 'running'
-        sessionA.last_seq = 1
-        return jsonResponse(
-          { session_id: 'sess-a', turn_id: 'turn-a1', status: 'running', last_seq: 1 },
-          202
-        )
+      if (url.includes('/sessions/sess-B/entries')) {
+        return jsonResponse(entriesB)
       }
-      if (method === 'GET' && url.pathname === '/sessions/sess-b') {
-        return jsonResponse(sessionB)
+      if (url.endsWith('/sessions/sess-B') && method === 'GET') {
+        return jsonResponse(makeSummary('sess-B'))
       }
-      if (method === 'GET' && url.pathname === '/sessions/sess-b/events') {
-        return jsonResponse([makeEvent('sess-b', 1, { type: 'turn.started', prompt: 'Run B' })])
-      }
-      if (method === 'GET' && url.pathname === '/sessions/sess-b/stream') {
-        streamBChannel = createSseChannel(init?.signal)
-        streamBConnected.resolve()
-        return streamBChannel.response
-      }
-      if (method === 'GET' && url.pathname === '/sessions/sess-a/stream') {
-        streamAConnectCount += 1
+      if (url.includes('/stream')) {
+        streamCalls.push(url)
         const ch = createSseChannel(init?.signal)
         ch.close()
         return ch.response
       }
-      return jsonResponse({ error: { code: 'not_found', message: url.pathname } }, 404)
-    })
+      if (url.includes('/sessions?limit=')) {
+        return jsonResponse([makeSummary('sess-A', { status: 'running' }), makeSummary('sess-B')])
+      }
+      return jsonResponse({})
+    }) as typeof fetch
 
-    useWorkbenchStore.getState().setSelectedWorkspace('/ws/a')
     useSessionStore.setState({
-      activeSessionId: 'sess-a',
-      activeWorkspaceDir: '/ws/a',
-      sessions: [sessionA, sessionB]
+      activeSessionId: 'sess-A',
+      activeWorkspaceDir: '/workspace/sess-A',
+      entries: [],
+      liveEvents: []
     })
 
-    // Start submitting prompt in session A (slow response held by promptAGate)
-    const submitAPromise = useSessionStore.getState().submitPrompt('Hello from A')
+    const submitAPromise = useSessionStore.getState().submitPrompt('Prompt for A')
+    await flushMicrotasks()
 
-    // User switches to running session B while A is still submitting
-    await useSessionStore.getState().openSession(sessionB)
-    await streamBConnected.promise
+    await useSessionStore.getState().openSession(makeSummary('sess-B'))
+    expect(useSessionStore.getState().activeSessionId).toBe('sess-B')
+    expect(useSessionStore.getState().entries).toEqual(entriesB)
 
-    // Now session A's prompt HTTP response arrives
-    promptAGate.resolve()
+    promptADeferred.resolve(jsonResponse({ session_id: 'sess-A', status: 'running' }, 202))
     await submitAPromise
+    await flushMicrotasks()
 
-    // Session B must remain active, with its workspace intact and its SSE stream alive
-    expect(useSessionStore.getState().activeSessionId).toBe('sess-b')
-    expect(useWorkbenchStore.getState().selectedWorkspaceDir).toBe('/ws/b')
-    expect(streamAConnectCount).toBe(0)
-    expect(streamBChannel!.isAborted()).toBe(false)
-
-    // Session B's live SSE stream must still receive subsequent events
-    streamBChannel!.push(
-      makeEvent('sess-b', 2, {
-        type: 'message.completed',
-        role: 'assistant',
-        text: 'Answer from B',
-        thinking: null,
-        model: 'test',
-        usage: null
-      })
-    )
-    await waitForCondition(() => useSessionStore.getState().events.some((e) => e.seq === 2))
-    expect(useSessionStore.getState().events.map((e) => e.seq)).toEqual([1, 2])
-    streamBChannel!.close()
+    const state = useSessionStore.getState()
+    expect(state.activeSessionId).toBe('sess-B')
+    expect(state.activeWorkspaceDir).toBe('/workspace/sess-B')
+    expect(state.entries).toEqual(entriesB)
+    expect(state.submittingSessionIds).toEqual({})
+    expect(streamCalls).toEqual([])
   })
 
   it('prevents ABA stale overwrite when rapidly switching A -> B -> A', async () => {
-    const firstOpenAGate = createDeferred<void>()
-    let openACount = 0
+    const firstGetA = createDeferred<Response>()
+    const secondGetA = createDeferred<Response>()
+    let getACallCount = 0
 
-    const sessionA = makeSummary('sess-a', { status: 'idle', last_seq: 2 })
-    const sessionB = makeSummary('sess-b', { status: 'idle', last_seq: 1 })
+    const staleEntriesA: StoredSessionEntry[] = [makeEntry(1, 'ea-old', 'user', 'Stale A')]
+    const freshEntriesA: StoredSessionEntry[] = [
+      makeEntry(1, 'ea-1', 'user', 'Fresh A'),
+      makeEntry(2, 'ea-2', 'assistant', 'Fresh reply')
+    ]
+    const entriesB: StoredSessionEntry[] = [makeEntry(1, 'eb-1', 'user', 'Task B')]
 
-    installFakeRuntimeFetch(async (method, url) => {
-      if (method === 'GET' && url.pathname === '/sessions/sess-a/events') {
-        openACount += 1
-        if (openACount === 1) {
-          await firstOpenAGate.promise
-          return jsonResponse([makeEvent('sess-a', 1, { type: 'turn.started', prompt: 'Stale A' })])
-        }
-        return jsonResponse([
-          makeEvent('sess-a', 1, { type: 'turn.started', prompt: 'Fresh A' }),
-          makeEvent('sess-a', 2, {
-            type: 'turn.completed',
-            status: 'completed',
-            final_text: 'Fresh reply',
-            usage: null,
-            failure: null
-          })
-        ])
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/sessions/sess-A')) {
+        getACallCount += 1
+        return getACallCount === 1 ? firstGetA.promise : secondGetA.promise
       }
-      if (method === 'GET' && url.pathname === '/sessions/sess-a') {
-        return jsonResponse(sessionA)
+      if (url.includes('/sessions/sess-A/entries')) {
+        return jsonResponse(getACallCount === 1 ? staleEntriesA : freshEntriesA)
       }
-      if (method === 'GET' && url.pathname === '/sessions/sess-b/events') {
-        return jsonResponse([makeEvent('sess-b', 1, { type: 'turn.started', prompt: 'B' })])
+      if (url.endsWith('/sessions/sess-B')) {
+        return jsonResponse(makeSummary('sess-B'))
       }
-      if (method === 'GET' && url.pathname === '/sessions/sess-b') {
-        return jsonResponse(sessionB)
+      if (url.includes('/sessions/sess-B/entries')) {
+        return jsonResponse(entriesB)
       }
-      return jsonResponse({ error: { code: 'not_found', message: url.pathname } }, 404)
-    })
+      return jsonResponse([])
+    }) as typeof fetch
 
-    const firstOpenA = useSessionStore.getState().openSession(sessionA)
-    await useSessionStore.getState().openSession(sessionB)
-    await useSessionStore.getState().openSession(sessionA)
+    const openA1 = useSessionStore.getState().openSession(makeSummary('sess-A'))
+    const openB = useSessionStore.getState().openSession(makeSummary('sess-B'))
+    const openA2 = useSessionStore.getState().openSession(makeSummary('sess-A'))
 
-    // Second openSession(A) finished with fresh seq [1, 2]
-    expect(useSessionStore.getState().events.map((e) => e.seq)).toEqual([1, 2])
+    secondGetA.resolve(jsonResponse(makeSummary('sess-A')))
+    await openA2
+    expect(useSessionStore.getState().entries).toEqual(freshEntriesA)
 
-    // Now the stale first openSession(A) finally resolves — it must be ignored
-    firstOpenAGate.resolve()
-    await firstOpenA
+    firstGetA.resolve(jsonResponse(makeSummary('sess-A')))
+    await Promise.all([openA1, openB])
 
-    expect(useSessionStore.getState().activeSessionId).toBe('sess-a')
-    expect(useSessionStore.getState().events.map((e) => e.seq)).toEqual([1, 2])
+    expect(useSessionStore.getState().activeSessionId).toBe('sess-A')
+    expect(useSessionStore.getState().entries).toEqual(freshEntriesA)
   })
 
-  it('converges to completed timeline when session finishes between getSessionEvents and getSession in openSession', async () => {
-    const summaryGate = createDeferred<void>()
-    let eventsCalls = 0
+  it('loads prior entries up to active_base_entry_seq and replays live run stream when opening an active session', async () => {
+    const priorEntries: StoredSessionEntry[] = [
+      makeEntry(1, 'e1', 'user', 'Turn 1'),
+      makeEntry(2, 'e2', 'assistant', 'Reply 1')
+    ]
+    const requestedEntryUrls: string[] = []
+    let activeChannel: SseChannel | null = null
 
-    const sessionRunning = makeSummary('sess-race', { status: 'running', last_seq: 1 })
-
-    installFakeRuntimeFetch(async (method, url) => {
-      if (method === 'GET' && url.pathname === '/sessions/sess-race/events') {
-        eventsCalls += 1
-        const afterSeq = Number(url.searchParams.get('after_seq') ?? '0')
-        if (eventsCalls === 1 && afterSeq === 0) {
-          summaryGate.resolve()
-          return jsonResponse([
-            makeEvent('sess-race', 1, { type: 'turn.started', prompt: 'Quick task' })
-          ])
-        }
-        const tail = [
-          makeEvent('sess-race', 2, {
-            type: 'message.completed',
-            role: 'assistant',
-            text: 'All done!',
-            thinking: null,
-            model: 'test',
-            usage: null
-          }),
-          makeEvent('sess-race', 3, {
-            type: 'turn.completed',
-            status: 'completed',
-            final_text: 'All done!',
-            usage: null,
-            failure: null
-          })
-        ].filter((e) => e.seq > afterSeq)
-        return jsonResponse(tail)
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/sessions/sess-live')) {
+        return jsonResponse(
+          makeSummary('sess-live', { status: 'running', active_base_entry_seq: 2 })
+        )
       }
-      if (method === 'GET' && url.pathname === '/sessions/sess-race') {
-        await summaryGate.promise
-        return jsonResponse(makeSummary('sess-race', { status: 'idle', last_seq: 3 }))
+      if (url.includes('/sessions/sess-live/entries')) {
+        requestedEntryUrls.push(url)
+        return jsonResponse(priorEntries)
       }
-      return jsonResponse({ error: { code: 'not_found', message: url.pathname } }, 404)
-    })
+      if (url.includes('/sessions/sess-live/stream')) {
+        activeChannel = createSseChannel(init?.signal)
+        return activeChannel.response
+      }
+      if (url.includes('/sessions?limit=')) {
+        return jsonResponse([
+          makeSummary('sess-live', { status: 'running', active_base_entry_seq: 2 })
+        ])
+      }
+      return jsonResponse({})
+    }) as typeof fetch
 
-    await useSessionStore.getState().openSession(sessionRunning)
+    await useSessionStore
+      .getState()
+      .openSession(makeSummary('sess-live', { status: 'running', active_base_entry_seq: 2 }))
+    await flushMicrotasks()
 
-    const state = useSessionStore.getState()
-    const timeline = projectEventsToTimeline(state.events)
-    expect(state.isStreaming).toBe(false)
-    expect(timeline.isRunning).toBe(false)
-    expect(state.events.map((e) => e.seq)).toEqual([1, 2, 3])
+    expect(requestedEntryUrls[0]).toContain('before_seq=2')
+    expect(activeChannel).not.toBeNull()
+
+    activeChannel!.push(makeEvent('sess-live', 1, { type: 'agent.started' }))
+    activeChannel!.push(
+      makeEvent('sess-live', 2, {
+        type: 'message.started',
+        message: { role: 'user', content: 'Turn 2' }
+      })
+    )
+    activeChannel!.push(
+      makeEvent('sess-live', 3, {
+        type: 'text.delta',
+        delta: 'Streaming...',
+        contentIndex: 0,
+        message: { role: 'assistant' },
+        assistantMessageEvent: { type: 'text_delta', delta: 'Streaming...', contentIndex: 0 }
+      })
+    )
+    await flushMicrotasks()
+
+    const { entries, liveEvents } = useSessionStore.getState()
+    const timeline = projectSessionToTimeline(entries, liveEvents)
+    expect(timeline.turns).toHaveLength(2)
+    expect(timeline.turns[0].userText).toBe('Turn 1')
+    expect(timeline.turns[1].userText).toBe('Turn 2')
+    expect(timeline.isRunning).toBe(true)
   })
 
   it('refreshSessions registers discovered workspaces without hijacking selectedWorkspaceDir', async () => {
-    installFakeRuntimeFetch((method, url) => {
-      if (method === 'GET' && url.pathname === '/sessions') {
-        return jsonResponse([
-          makeSummary('sess-1', { workspace_dir: '/ws/one', status: 'idle' }),
-          makeSummary('sess-2', { workspace_dir: '/ws/two', status: 'idle' })
-        ])
-      }
-      return jsonResponse({}, 404)
+    useWorkbenchStore.setState({
+      selectedWorkspaceDir: '/workspace/chosen',
+      savedWorkspaces: ['/workspace/chosen']
     })
 
-    useWorkbenchStore.getState().addWorkspace('/ws/user-picked')
-    expect(useWorkbenchStore.getState().selectedWorkspaceDir).toBe('/ws/user-picked')
+    globalThis.fetch = vi.fn(async () =>
+      jsonResponse([
+        makeSummary('s1', { workspace_dir: '/workspace/discovered-1' }),
+        makeSummary('s2', { workspace_dir: '/workspace/discovered-2' })
+      ])
+    ) as typeof fetch
 
     await useSessionStore.getState().refreshSessions()
-
-    expect(useWorkbenchStore.getState().selectedWorkspaceDir).toBe('/ws/user-picked')
-    expect(useWorkbenchStore.getState().savedWorkspaces).toEqual(
-      expect.arrayContaining(['/ws/user-picked', '/ws/one', '/ws/two'])
-    )
+    const wb = useWorkbenchStore.getState()
+    expect(wb.selectedWorkspaceDir).toBe('/workspace/chosen')
+    expect(wb.savedWorkspaces).toContain('/workspace/discovered-1')
+    expect(wb.savedWorkspaces).toContain('/workspace/discovered-2')
   })
 
-  it('syncs background session status transitions (e.g. waiting_interaction) while viewing another session', async () => {
+  it('syncs background session status transitions and stops polling once all sessions settle', async () => {
     vi.useFakeTimers()
-    let listCalls = 0
-    const sessionA = makeSummary('sess-a', { status: 'running', last_seq: 1 })
-    const sessionB = makeSummary('sess-b', { status: 'idle', last_seq: 2 })
+    let pollCount = 0
 
-    installFakeRuntimeFetch((method, url) => {
-      if (method === 'GET' && url.pathname === '/sessions') {
-        listCalls += 1
-        if (listCalls >= 2) {
-          sessionA.status = 'waiting_interaction'
-        }
-        return jsonResponse([sessionA, sessionB])
+    globalThis.fetch = vi.fn(async () => {
+      pollCount += 1
+      if (pollCount === 1) {
+        return jsonResponse([makeSummary('sess-bg', { status: 'running' })])
       }
-      if (method === 'GET' && url.pathname === '/sessions/sess-b') {
-        return jsonResponse(sessionB)
-      }
-      if (method === 'GET' && url.pathname === '/sessions/sess-b/events') {
-        return jsonResponse([
-          makeEvent('sess-b', 1, { type: 'turn.started', prompt: 'B' }),
-          makeEvent('sess-b', 2, {
-            type: 'turn.completed',
-            status: 'completed',
-            final_text: 'B done',
-            usage: null,
-            failure: null
-          })
-        ])
-      }
-      return jsonResponse({}, 404)
-    })
+      return jsonResponse([makeSummary('sess-bg', { status: 'idle' })])
+    }) as typeof fetch
 
-    // Initial load sees session A running; user opens idle session B
     await useSessionStore.getState().refreshSessions()
-    await useSessionStore.getState().openSession(sessionB)
+    expect(useSessionStore.getState().sessions[0].status).toBe('running')
 
-    // Advance virtual clock so background sync runs without touching session A
-    await vi.advanceTimersByTimeAsync(2500)
+    await vi.advanceTimersByTimeAsync(2050)
+    expect(useSessionStore.getState().sessions[0].status).toBe('idle')
+    expect(pollCount).toBe(2)
 
-    expect(useSessionStore.getState().sessions.find((s) => s.session_id === 'sess-a')?.status).toBe(
-      'waiting_interaction'
-    )
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(pollCount).toBe(2)
   })
 
   it('does not leak error from a previous session control request after switching sessions', async () => {
-    const steerAGate = createDeferred<void>()
-    const sessionA = makeSummary('sess-a', { status: 'running', last_seq: 1 })
-    const sessionB = makeSummary('sess-b', { status: 'idle', last_seq: 2 })
+    const abortDeferred = createDeferred<Response>()
 
-    installFakeRuntimeFetch(async (method, url) => {
-      if (method === 'POST' && url.pathname === '/sessions/sess-a/steer') {
-        await steerAGate.promise
-        return jsonResponse({ error: { code: 'conflict', message: 'Turn already ended' } }, 409)
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/sessions/sess-A/abort') && init?.method === 'POST') {
+        return abortDeferred.promise
       }
-      if (method === 'GET' && url.pathname === '/sessions/sess-b') {
-        return jsonResponse(sessionB)
+      if (url.endsWith('/sessions/sess-B')) {
+        return jsonResponse(makeSummary('sess-B'))
       }
-      if (method === 'GET' && url.pathname === '/sessions/sess-b/events') {
-        return jsonResponse([
-          makeEvent('sess-b', 1, { type: 'turn.started', prompt: 'B' }),
-          makeEvent('sess-b', 2, {
-            type: 'turn.completed',
-            status: 'completed',
-            final_text: 'Done',
-            usage: null,
-            failure: null
-          })
-        ])
+      if (url.includes('/sessions/sess-B/entries')) {
+        return jsonResponse([])
       }
-      return jsonResponse({}, 404)
-    })
+      return jsonResponse([])
+    }) as typeof fetch
 
     useSessionStore.setState({
-      activeSessionId: 'sess-a',
-      activeWorkspaceDir: '/ws/a',
-      isStreaming: true,
-      sessions: [sessionA, sessionB]
+      activeSessionId: 'sess-A',
+      activeWorkspaceDir: '/workspace/sess-A',
+      isStreaming: true
     })
 
-    const steerPromise = useSessionStore.getState().sendSteer('change direction')
-    await useSessionStore.getState().openSession(sessionB)
+    const abortPromise = useSessionStore.getState().abortActiveTurn()
+    await useSessionStore.getState().openSession(makeSummary('sess-B'))
 
-    steerAGate.resolve()
-    await steerPromise
+    abortDeferred.resolve(
+      jsonResponse({ error: { code: 'state_conflict', message: 'Not running' } }, 409)
+    )
+    await abortPromise
 
-    expect(useSessionStore.getState().activeSessionId).toBe('sess-b')
+    expect(useSessionStore.getState().activeSessionId).toBe('sess-B')
     expect(useSessionStore.getState().error).toBeNull()
-  })
-
-  it('scopes submitting state per session and discards buffered ephemeral deltas on session switch', async () => {
-    const promptAGate = createDeferred<void>()
-    const streamAConnected = createDeferred<void>()
-    let streamAChannel: SseChannel | null = null
-    let scheduledFrame: (() => void) | null = null
-    let cancelledFrame = false
-
-    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
-      scheduledFrame = () => cb(0)
-      return 42
-    })
-    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
-      if (id === 42) {
-        cancelledFrame = true
-        scheduledFrame = null
-      }
-    })
-
-    const sessionA = makeSummary('sess-a', { status: 'running', last_seq: 1 })
-    const sessionB = makeSummary('sess-b', { status: 'idle', last_seq: 1 })
-
-    installFakeRuntimeFetch(async (method, url, init) => {
-      if (method === 'GET' && url.pathname === '/sessions') {
-        return jsonResponse([sessionA, sessionB])
-      }
-      if (method === 'POST' && url.pathname === '/sessions/sess-a/prompt') {
-        await promptAGate.promise
-        return jsonResponse(
-          { session_id: 'sess-a', turn_id: 'turn-2', status: 'running', last_seq: 2 },
-          202
-        )
-      }
-      if (method === 'GET' && url.pathname === '/sessions/sess-a') {
-        return jsonResponse(sessionA)
-      }
-      if (method === 'GET' && url.pathname === '/sessions/sess-a/events') {
-        return jsonResponse([makeEvent('sess-a', 1, { type: 'turn.started', prompt: 'A' })])
-      }
-      if (method === 'GET' && url.pathname === '/sessions/sess-a/stream') {
-        streamAChannel = createSseChannel(init?.signal)
-        streamAConnected.resolve()
-        return streamAChannel.response
-      }
-      if (method === 'GET' && url.pathname === '/sessions/sess-b') {
-        return jsonResponse(sessionB)
-      }
-      if (method === 'GET' && url.pathname === '/sessions/sess-b/events') {
-        return jsonResponse([makeEvent('sess-b', 1, { type: 'turn.started', prompt: 'B' })])
-      }
-      return jsonResponse({}, 404)
-    })
-
-    // Open streaming session A and push an ephemeral delta (queued in RAF)
-    await useSessionStore.getState().openSession(sessionA)
-    await streamAConnected.promise
-    streamAChannel!.push(
-      makeEvent('sess-a', 2, { type: 'text.delta', delta: 'from A', content_index: 0 })
-    )
-    await waitForCondition(() => scheduledFrame !== null)
-
-    // Switch to session B before RAF fires — A's frame must be cancelled and never leak into B
-    const openBPromise = useSessionStore.getState().openSession(sessionB)
-    expect(cancelledFrame).toBe(true)
-    await openBPromise
-    expect(useSessionStore.getState().events.map((e) => e.session_id)).toEqual(['sess-b'])
-
-    // Verify per-session submitting isolation: submitting A does not mark B as submitting
-    useSessionStore.setState({
-      activeSessionId: 'sess-a',
-      activeWorkspaceDir: '/ws/a',
-      isStreaming: false
-    })
-    const submitAPromise = useSessionStore.getState().submitPrompt('next A')
-    expect(useSessionStore.getState().submittingSessionIds['sess-a']).toBe(true)
-    expect(useSessionStore.getState().submittingSessionIds['sess-b']).toBeUndefined()
-
-    await useSessionStore.getState().openSession(sessionB)
-    expect(useSessionStore.getState().submittingSessionIds['sess-b']).toBeUndefined()
-    expect(useSessionStore.getState().submittingSessionIds['sess-a']).toBe(true)
-
-    promptAGate.resolve()
-    await submitAPromise
-    expect(useSessionStore.getState().submittingSessionIds['sess-a']).toBeUndefined()
-  })
-
-  it('stops background polling once all sessions settle to non-active statuses', async () => {
-    vi.useFakeTimers()
-    let listCalls = 0
-    const sessionA = makeSummary('sess-a', { status: 'running', last_seq: 1 })
-
-    installFakeRuntimeFetch((method, url) => {
-      if (method === 'GET' && url.pathname === '/sessions') {
-        listCalls += 1
-        if (listCalls >= 2) {
-          sessionA.status = 'idle'
-        }
-        return jsonResponse([sessionA])
-      }
-      return jsonResponse({}, 404)
-    })
-
-    await useSessionStore.getState().refreshSessions()
-    expect(listCalls).toBe(1)
-
-    // First background tick observes idle -> stops polling
-    await vi.advanceTimersByTimeAsync(2500)
-    expect(listCalls).toBe(2)
-
-    // No more background polls once all sessions are idle
-    await vi.advanceTimersByTimeAsync(10_000)
-    expect(listCalls).toBe(2)
-  })
-
-  it('replays prior ephemeral text deltas when switching back to a streaming session even after mid-turn persisted events', async () => {
-    const streamAConnected = createDeferred<void>()
-    let streamAChannel: SseChannel | null = null
-    let receivedLastEventId: string | null = null
-
-    // Turn 1 completed (seq 1..2); Turn 2 is actively streaming Markdown (seq 3..7)
-    // where a mid-turn persisted event (e.g. non-blocking notify / usage / retry) landed at seq 6.
-    const persistedEvents: RuntimeEvent[] = [
-      makeEvent('sess-a', 1, { type: 'turn.started', prompt: 'Turn 1' }, 'turn-1'),
-      makeEvent(
-        'sess-a',
-        2,
-        {
-          type: 'turn.completed',
-          status: 'completed',
-          final_text: 'Turn 1 done',
-          usage: null,
-          failure: null
-        },
-        'turn-1'
-      ),
-      makeEvent('sess-a', 3, { type: 'turn.started', prompt: 'Write TS snippet' }, 'turn-2'),
-      makeEvent(
-        'sess-a',
-        6,
-        {
-          type: 'interaction.request',
-          request_id: 'notify-1',
-          kind: 'notify',
-          blocking: false,
-          title: null,
-          message: 'checkpoint',
-          tool_call_id: null,
-          tool_name: null,
-          arguments: null,
-          input_mode: null,
-          options: []
-        },
-        'turn-2'
-      )
-    ]
-
-    const inMemoryTurn2Buffer: RuntimeEvent[] = [
-      persistedEvents[2], // seq 3: turn.started
-      makeEvent('sess-a', 4, { type: 'text.delta', delta: '```ts\n', content_index: 0 }, 'turn-2'),
-      makeEvent(
-        'sess-a',
-        5,
-        { type: 'text.delta', delta: 'const a = 1\n', content_index: 0 },
-        'turn-2'
-      ),
-      persistedEvents[3] // seq 6: persisted mid-turn event
-    ]
-
-    const sessionA = makeSummary('sess-a', { status: 'running', last_seq: 6 })
-
-    installFakeRuntimeFetch((method, url, init) => {
-      if (method === 'GET' && url.pathname === '/sessions/sess-a') {
-        return jsonResponse(sessionA)
-      }
-      if (method === 'GET' && url.pathname === '/sessions/sess-a/events') {
-        return jsonResponse(persistedEvents)
-      }
-      if (method === 'GET' && url.pathname === '/sessions/sess-a/stream') {
-        const headers = new Headers(init?.headers)
-        receivedLastEventId = headers.get('Last-Event-ID')
-        const afterSeq = receivedLastEventId ? Number(receivedLastEventId) : 0
-        streamAChannel = createSseChannel(init?.signal)
-        for (const ev of inMemoryTurn2Buffer) {
-          if (ev.seq > afterSeq) {
-            streamAChannel.push(ev)
-          }
-        }
-        streamAConnected.resolve()
-        return streamAChannel.response
-      }
-      return jsonResponse({}, 404)
-    })
-
-    // User switches back to streaming session A
-    await useSessionStore.getState().openSession(sessionA)
-    await streamAConnected.promise
-
-    // Must resume from just before Turn 2's turn.started (seq 2), NOT from seq 6
-    expect(receivedLastEventId).toBe('2')
-
-    // Subsequent live delta arrives after re-attaching
-    streamAChannel!.push(
-      makeEvent(
-        'sess-a',
-        7,
-        { type: 'text.delta', delta: 'const b = 2\n```', content_index: 0 },
-        'turn-2'
-      )
-    )
-
-    await waitForCondition(() => useSessionStore.getState().events.some((e) => e.seq === 7))
-
-    const timeline = projectEventsToTimeline(useSessionStore.getState().events)
-    const turn2 = timeline.turns.find((t) => t.turnId === 'turn-2')
-    const textItem = turn2?.items.find((i) => i.kind === 'text')
-    expect(textItem?.kind === 'text' ? textItem.text : '').toBe(
-      '```ts\nconst a = 1\nconst b = 2\n```'
-    )
-    streamAChannel!.close()
   })
 })

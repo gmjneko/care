@@ -3,14 +3,14 @@ import type {
     ExtensionUIContext,
     ExtensionUIDialogOptions,
     Theme
-} from '@mariozechner/pi-coding-agent'
+} from '@earendil-works/pi-coding-agent'
 import type {
     InteractionMode,
     InteractionRequestEvent,
     InteractionResponse,
-    RuntimeEventPayload
+    RuntimeStreamEvent
 } from '@care/protocol'
-import { NotFoundError } from '../errors.ts'
+import { NotFoundError } from '../server/errors.ts'
 
 interface PendingInteractionEntry {
     requestId: string
@@ -19,7 +19,7 @@ interface PendingInteractionEntry {
 }
 
 export interface UiBridgeCallbacks {
-    onEmit: (payload: RuntimeEventPayload) => void
+    onEmit: (event: RuntimeStreamEvent) => void
     onWaitingChange?: (waiting: boolean) => void
 }
 
@@ -30,27 +30,20 @@ export interface ToolApprovalResult {
 
 /**
  * In-process bridge implementing Pi's `ExtensionUIContext` over Promise-based HITL interactions.
- * Eliminates the stdin/stdout RPC framing & deadlock hazards while giving built-in extensions
- * (such as approval-gate) structured tool approval requests.
  */
 export class PiUiBridge {
     private readonly pending = new Map<string, PendingInteractionEntry>()
-    private interactionMode: InteractionMode = 'cancel'
-    private callbacks: UiBridgeCallbacks | null = null
+    private readonly interactionMode: InteractionMode
+    private callbacks: UiBridgeCallbacks | null
 
-    public attachTurn(mode: InteractionMode, callbacks: UiBridgeCallbacks): void {
+    constructor(mode: InteractionMode, callbacks: UiBridgeCallbacks) {
         this.interactionMode = mode
         this.callbacks = callbacks
     }
 
-    public detachTurn(): void {
-        this.cancelAll('Turn ended before interaction was resolved')
+    public detach(): void {
+        this.cancelAll('Run ended before interaction was resolved')
         this.callbacks = null
-        this.interactionMode = 'cancel'
-    }
-
-    public hasPending(): boolean {
-        return this.pending.size > 0
     }
 
     public respond(response: InteractionResponse): void {
@@ -139,56 +132,73 @@ export class PiUiBridge {
 
         return new Promise<InteractionResponse>((resolve) => {
             let timer: ReturnType<typeof setTimeout> | undefined
+            let settled = false
 
-            const cleanup = (): void => {
+            const finish = (response: InteractionResponse, emitResolved: boolean): void => {
+                if (settled) return
+                settled = true
                 if (timer !== undefined) clearTimeout(timer)
                 opts?.signal?.removeEventListener('abort', onAbort)
                 this.pending.delete(requestId)
+                if (emitResolved) {
+                    this.callbacks?.onEmit({
+                        type: 'interaction.resolved',
+                        request_id: response.request_id,
+                        decision: response.decision,
+                        value: response.value ?? null,
+                        feedback: response.feedback ?? null
+                    })
+                }
                 this.callbacks?.onWaitingChange?.(this.pending.size > 0)
-            }
-
-            const finish = (response: InteractionResponse): void => {
-                cleanup()
                 resolve(response)
             }
 
             const onAbort = (): void => {
-                finish({
-                    request_id: requestId,
-                    decision: 'cancel',
-                    feedback: 'Aborted',
-                    value: null
-                })
+                finish(
+                    {
+                        request_id: requestId,
+                        decision: 'cancel',
+                        feedback: 'Aborted',
+                        value: null
+                    },
+                    true
+                )
             }
 
             opts?.signal?.addEventListener('abort', onAbort, { once: true })
 
             if (opts?.timeout && opts.timeout > 0) {
                 timer = setTimeout(() => {
-                    finish({
-                        request_id: requestId,
-                        decision: 'cancel',
-                        feedback: 'Timed out',
-                        value: null
-                    })
+                    finish(
+                        {
+                            request_id: requestId,
+                            decision: 'cancel',
+                            feedback: 'Timed out',
+                            value: null
+                        },
+                        true
+                    )
                 }, opts.timeout)
             }
 
             this.pending.set(requestId, {
                 requestId,
-                resolve: finish,
+                resolve: (resp) => finish(resp, false),
                 cancel: () =>
-                    finish({
-                        request_id: requestId,
-                        decision: 'cancel',
-                        feedback: 'Cancelled',
-                        value: null
-                    })
+                    finish(
+                        {
+                            request_id: requestId,
+                            decision: 'cancel',
+                            feedback: 'Cancelled',
+                            value: null
+                        },
+                        false
+                    )
             })
 
             this.callbacks?.onWaitingChange?.(true)
             this.callbacks?.onEmit({
-                type: 'interaction.request',
+                type: 'interaction.requested',
                 request_id: requestId,
                 ...descriptor
             })
@@ -269,7 +279,7 @@ export class PiUiBridge {
 
             notify: (message, _type) => {
                 this.callbacks?.onEmit({
-                    type: 'interaction.request',
+                    type: 'interaction.requested',
                     request_id: `notify-${randomUUID().slice(0, 8)}`,
                     kind: 'notify',
                     blocking: false,

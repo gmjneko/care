@@ -20,7 +20,7 @@ import {
     type ThinkingLevel
 } from '@care/protocol'
 import { z } from 'zod'
-import { InvalidInputError, NotFoundError } from './errors.ts'
+import { InvalidInputError, NotFoundError } from '../server/errors.ts'
 import { DEFAULT_SETTINGS_FILENAME, resolveCareHome, settingsPath } from './paths.ts'
 
 export type { StoredModelProfile }

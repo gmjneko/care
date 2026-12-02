@@ -1,31 +1,5 @@
 import { z } from 'zod'
 
-export const TokenUsageSchema = z.object({
-    input_tokens: z.number().int().nonnegative().default(0),
-    output_tokens: z.number().int().nonnegative().default(0),
-    cached_input_tokens: z.number().int().nonnegative().default(0),
-    total_tokens: z.number().int().nonnegative().default(0)
-})
-export type TokenUsage = z.infer<typeof TokenUsageSchema>
-
-export const FailureClassSchema = z.enum([
-    'provider_error',
-    'transport_error',
-    'permission_error',
-    'protocol_error',
-    'usage_limit',
-    'unknown'
-])
-export type FailureClass = z.infer<typeof FailureClassSchema>
-
-export const AgentFailureSchema = z.object({
-    failure_class: FailureClassSchema,
-    message: z.string(),
-    code: z.string().nullable().default(null),
-    retryable: z.boolean().default(false)
-})
-export type AgentFailure = z.infer<typeof AgentFailureSchema>
-
 export const InteractionDecisionSchema = z.enum(['approve', 'deny', 'cancel'])
 export type InteractionDecision = z.infer<typeof InteractionDecisionSchema>
 
@@ -37,105 +11,8 @@ export const InteractionResponseSchema = z.object({
 })
 export type InteractionResponse = z.infer<typeof InteractionResponseSchema>
 
-export const TurnStartedEventSchema = z.object({
-    type: z.literal('turn.started'),
-    prompt: z.string()
-})
-export type TurnStartedEvent = z.infer<typeof TurnStartedEventSchema>
-
-export const TurnCompletedEventSchema = z.object({
-    type: z.literal('turn.completed'),
-    status: z.enum(['completed', 'aborted', 'failed']),
-    final_text: z.string().default(''),
-    usage: TokenUsageSchema.nullable().default(null),
-    failure: AgentFailureSchema.nullable().default(null)
-})
-export type TurnCompletedEvent = z.infer<typeof TurnCompletedEventSchema>
-
-export const RuntimeErrorEventSchema = z.object({
-    type: z.literal('runtime.error'),
-    code: z.enum(['agent_error', 'internal_error']),
-    message: z.string()
-})
-export type RuntimeErrorEvent = z.infer<typeof RuntimeErrorEventSchema>
-
-export const TextDeltaEventSchema = z.object({
-    type: z.literal('text.delta'),
-    delta: z.string(),
-    content_index: z.number().int().nonnegative().default(0)
-})
-export type TextDeltaEvent = z.infer<typeof TextDeltaEventSchema>
-
-export const ThinkingDeltaEventSchema = z.object({
-    type: z.literal('thinking.delta'),
-    delta: z.string(),
-    content_index: z.number().int().nonnegative().default(0)
-})
-export type ThinkingDeltaEvent = z.infer<typeof ThinkingDeltaEventSchema>
-
-export const MessageCompletedEventSchema = z.object({
-    type: z.literal('message.completed'),
-    role: z.enum(['user', 'assistant']),
-    text: z.string().default(''),
-    thinking: z.string().nullable().default(null),
-    model: z.string().nullable().default(null),
-    usage: TokenUsageSchema.nullable().default(null)
-})
-export type MessageCompletedEvent = z.infer<typeof MessageCompletedEventSchema>
-
-export const ToolStartedEventSchema = z.object({
-    type: z.literal('tool.started'),
-    tool_call_id: z.string(),
-    tool_name: z.string(),
-    arguments: z.record(z.string(), z.unknown()).default({}),
-    parent_tool_call_id: z.string().nullable().default(null)
-})
-export type ToolStartedEvent = z.infer<typeof ToolStartedEventSchema>
-
-export const ToolOutputDeltaEventSchema = z.object({
-    type: z.literal('tool.output_delta'),
-    tool_call_id: z.string(),
-    tool_name: z.string(),
-    chunk: z.string()
-})
-export type ToolOutputDeltaEvent = z.infer<typeof ToolOutputDeltaEventSchema>
-
-export const ToolCompletedEventSchema = z.object({
-    type: z.literal('tool.completed'),
-    tool_call_id: z.string(),
-    tool_name: z.string(),
-    output: z.string().default(''),
-    is_error: z.boolean().default(false),
-    duration_ms: z.number().int().nonnegative().nullable().default(null)
-})
-export type ToolCompletedEvent = z.infer<typeof ToolCompletedEventSchema>
-
-export const CompactionEventSchema = z.object({
-    type: z.literal('compaction'),
-    phase: z.enum(['started', 'completed']),
-    reason: z.string().nullable().default(null),
-    summary: z.string().nullable().default(null)
-})
-export type CompactionEvent = z.infer<typeof CompactionEventSchema>
-
-export const RetryEventSchema = z.object({
-    type: z.literal('retry'),
-    phase: z.enum(['started', 'completed']),
-    attempt: z.number().int().nonnegative().nullable().default(null),
-    max_attempts: z.number().int().nonnegative().nullable().default(null),
-    error: z.string().nullable().default(null),
-    succeeded: z.boolean().nullable().default(null)
-})
-export type RetryEvent = z.infer<typeof RetryEventSchema>
-
-export const UsageUpdatedEventSchema = z.object({
-    type: z.literal('usage.updated'),
-    usage: TokenUsageSchema
-})
-export type UsageUpdatedEvent = z.infer<typeof UsageUpdatedEventSchema>
-
 export const InteractionRequestEventSchema = z.object({
-    type: z.literal('interaction.request'),
+    type: z.literal('interaction.requested'),
     request_id: z.string(),
     kind: z.enum(['approval', 'user_input', 'notify']),
     blocking: z.boolean().default(true),
@@ -158,46 +35,164 @@ export const InteractionResolvedEventSchema = z.object({
 })
 export type InteractionResolvedEvent = z.infer<typeof InteractionResolvedEventSchema>
 
-export const RuntimeEventPayloadSchema = z.discriminatedUnion('type', [
-    TurnStartedEventSchema,
-    TurnCompletedEventSchema,
-    RuntimeErrorEventSchema,
-    TextDeltaEventSchema,
-    ThinkingDeltaEventSchema,
-    MessageCompletedEventSchema,
-    ToolStartedEventSchema,
-    ToolOutputDeltaEventSchema,
-    ToolCompletedEventSchema,
-    CompactionEventSchema,
-    RetryEventSchema,
-    UsageUpdatedEventSchema,
-    InteractionRequestEventSchema,
-    InteractionResolvedEventSchema
-])
-export type RuntimeEventPayload = z.infer<typeof RuntimeEventPayloadSchema>
+export const ExtensionErrorEventSchema = z.object({
+    type: z.literal('extension.error'),
+    message: z.string()
+})
+export type ExtensionErrorEvent = z.infer<typeof ExtensionErrorEventSchema>
 
-export const EPHEMERAL_EVENT_TYPES = new Set<RuntimeEventPayload['type']>([
-    'text.delta',
-    'thinking.delta',
-    'tool.output_delta',
-    'usage.updated'
-])
+export const RunEndedEventSchema = z.object({
+    type: z.literal('run.ended'),
+    status: z.enum(['completed', 'aborted', 'failed']),
+    error: z.string().nullable().default(null)
+})
+export type RunEndedEvent = z.infer<typeof RunEndedEventSchema>
 
-export const TERMINAL_EVENT_TYPES = new Set<RuntimeEventPayload['type']>([
-    'turn.completed',
-    'runtime.error'
-])
-
-export function isEphemeralEventType(type: RuntimeEventPayload['type']): boolean {
-    return EPHEMERAL_EVENT_TYPES.has(type)
+/**
+ * Lossless representation of `pi-sdk`'s `SessionEntry` persisted in SQLite / MySQL.
+ * Preserves exact `id`, `parentId`, `timestamp`, `type`, and all native Pi entry fields.
+ */
+export interface PiSessionEntry {
+    id: string
+    parentId: string | null
+    timestamp: string
+    type: string
+    [key: string]: unknown
 }
 
-export const RuntimeEventSchema = z.object({
-    seq: z.number().int().positive(),
-    timestamp: z.string(),
-    session_id: z.string(),
-    turn_id: z.string(),
-    is_ephemeral: z.boolean(),
-    payload: RuntimeEventPayloadSchema
-})
-export type RuntimeEvent = z.infer<typeof RuntimeEventSchema>
+export interface StoredSessionEntry {
+    seq: number
+    entry: PiSessionEntry
+}
+
+/**
+ * Dotted `domain.event` stream contract mapped 1:1 from `@earendil-works/pi-coding-agent` 1.7+
+ * with zero semantic loss (all native Pi fields preserved verbatim; streaming deltas expanded to
+ * `text.delta` / `thinking.delta` / `toolcall.delta` while retaining full `message` and
+ * `assistantMessageEvent`).
+ */
+export type PiStreamEvent =
+    | { type: 'agent.started' }
+    | { type: 'agent.ended'; messages: unknown[]; willRetry?: boolean }
+    | { type: 'agent.settled'; aborted: boolean }
+    | { type: 'turn.started' }
+    | { type: 'turn.ended'; message: unknown; toolResults: unknown[] }
+    | { type: 'message.started'; message: Record<string, unknown> }
+    | {
+          type: 'message.updated'
+          message: Record<string, unknown>
+          assistantMessageEvent: Record<string, unknown>
+      }
+    | { type: 'message.ended'; message: Record<string, unknown> }
+    | {
+          type: 'text.delta'
+          delta: string
+          contentIndex: number
+          message: Record<string, unknown>
+          assistantMessageEvent: Record<string, unknown>
+      }
+    | {
+          type: 'thinking.delta'
+          delta: string
+          contentIndex: number
+          message: Record<string, unknown>
+          assistantMessageEvent: Record<string, unknown>
+      }
+    | {
+          type: 'toolcall.delta'
+          delta: string
+          contentIndex: number
+          message: Record<string, unknown>
+          assistantMessageEvent: Record<string, unknown>
+      }
+    | {
+          type: 'tool.started'
+          toolCallId: string
+          toolName: string
+          args: unknown
+          parentToolCallId?: string
+      }
+    | {
+          type: 'tool.updated'
+          toolCallId: string
+          toolName: string
+          args: unknown
+          partialResult: unknown
+          parentToolCallId?: string
+      }
+    | {
+          type: 'tool.ended'
+          toolCallId: string
+          toolName: string
+          result: unknown
+          isError: boolean
+          parentToolCallId?: string
+      }
+    | { type: 'tool.bash_delta'; id?: string; delta: string }
+    | { type: 'session.entry_appended'; entry: PiSessionEntry }
+    | {
+          type: 'session.queue_updated'
+          steering: readonly string[]
+          followUp: readonly string[]
+      }
+    | { type: 'session.info_changed'; name?: string }
+    | { type: 'session.thinking_changed'; level: string }
+    | { type: 'compaction.started'; reason: string }
+    | {
+          type: 'compaction.ended'
+          reason: string
+          result?: Record<string, unknown>
+          aborted: boolean
+          willRetry: boolean
+          errorMessage?: string
+      }
+    | {
+          type: 'retry.started'
+          attempt: number
+          maxAttempts: number
+          delayMs: number
+          errorMessage: string
+      }
+    | {
+          type: 'retry.ended'
+          success: boolean
+          attempt: number
+          finalError?: string
+      }
+    | {
+          type: 'retry.summary_scheduled'
+          attempt: number
+          maxAttempts: number
+          delayMs: number
+          errorMessage: string
+      }
+    | {
+          type: 'retry.summary_started'
+          source: 'branchSummary' | 'compaction'
+          reason?: string
+      }
+    | { type: 'retry.summary_ended' }
+
+export type RuntimeStreamEvent =
+    | PiStreamEvent
+    | InteractionRequestEvent
+    | InteractionResolvedEvent
+    | ExtensionErrorEvent
+    | RunEndedEvent
+
+export interface RuntimeEvent {
+    seq: number
+    timestamp: string
+    session_id: string
+    event: RuntimeStreamEvent
+}
+
+export const TERMINAL_EVENT_TYPES = new Set<string>(['run.ended'])
+
+export interface TokenUsage {
+    input: number
+    output: number
+    cacheRead: number
+    cacheWrite: number
+    totalTokens: number
+}

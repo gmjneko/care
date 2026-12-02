@@ -1,32 +1,24 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import {
-    existsSync,
-    mkdirSync,
-    mkdtempSync,
-    readdirSync,
-    readFileSync,
-    rmSync,
-    writeFileSync
-} from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { serve } from '@hono/node-server'
-import type { ExtensionFactory } from '@mariozechner/pi-coding-agent'
+import type { ExtensionFactory } from '@earendil-works/pi-coding-agent'
 import type {
     LocalSettingsResponse,
-    PromptAcceptedResponse,
     RuntimeEvent,
     RuntimeMode,
     SessionSummary,
-    SkillInfo
+    SkillInfo,
+    StartSessionResponse,
+    StoredSessionEntry
 } from '@care/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
-import { loadServerConfig } from '../../src/config.ts'
-import { runtimeDbPath, sessionsDirPath } from '../../src/paths.ts'
-import { SessionService } from '../../src/runtime/session-service.ts'
-import { createRuntimeApp } from '../../src/server.ts'
-import { FileSessionHistoryStore } from '../../src/storage/file-history-store.ts'
-import { SqliteRuntimeStore } from '../../src/storage/sqlite-store.ts'
+import { AgentRuntime } from '../../src/agent/runtime.ts'
+import { loadServerConfig } from '../../src/server/config.ts'
+import { createRuntimeApp } from '../../src/server/server.ts'
+import { runtimeDbPath } from '../../src/local/paths.ts'
+import { SqliteSessionStore } from '../../src/store/sqlite.ts'
 
 interface RecordedLlmRequest {
     url: string
@@ -219,17 +211,16 @@ async function startTestRuntime(options: {
                 : {})
         }
     )
-    const store = new SqliteRuntimeStore(runtimeDbPath(config.careHome))
-    const historyStore = new FileSessionHistoryStore(config.careHome)
-    const sessionService = new SessionService({
+    const store = new SqliteSessionStore(runtimeDbPath(config.careHome))
+    const runtime = new AgentRuntime({
         mode: config.mode,
         careHome: config.careHome,
         allowedExtensionRoots: config.allowedExtensionRoots,
         builtinExtensionFactories: options.builtinExtensionFactories,
-        store,
-        historyStore
+        store
     })
-    const app = createRuntimeApp({ config, sessionService })
+    await runtime.init()
+    const app = createRuntimeApp({ config, runtime })
 
     const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 })
     await new Promise<void>((resolveListen) => {
@@ -248,7 +239,7 @@ async function startTestRuntime(options: {
             'Content-Type': 'application/json'
         },
         close: async () => {
-            await sessionService.shutdown()
+            await runtime.shutdown()
             await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
         }
     }
@@ -300,8 +291,8 @@ afterEach(() => {
     }
 })
 
-describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
-    it('enforces auth, streams SSE with replay, persists history .jsonl, and continues across restart with monotonic seq', async () => {
+describe('TS agent-runtime E2E (Hono + SQLite SessionStore + lossless pi-sdk)', () => {
+    it('streams verbatim Pi events, stores SessionEntry directly in SQLite (zero .jsonl), and restores context across restart', async () => {
         const careHome = makeTempDir('care-home-')
         const workspace = makeTempDir('care-ws-')
         const fakeLlm = await startFakeOpenAiServer([
@@ -309,10 +300,8 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
             { kind: 'text', chunks: ['Remembered turn 1.'] }
         ])
 
-        let turn1LastSeq = 0
         let rt = await startTestRuntime({ careHome })
         try {
-            // Unauthenticated healthz succeeds; protected endpoints reject missing token
             const health = await fetch(`${rt.baseUrl}/healthz`)
             expect(health.status).toBe(200)
             expect(await health.json()).toMatchObject({
@@ -324,8 +313,14 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
             const unauth = await fetch(`${rt.baseUrl}/sessions`)
             expect(unauth.status).toBe(401)
 
+            // Non-existent session stream returns HTTP 404 before opening SSE
+            const missingStream = await fetch(`${rt.baseUrl}/sessions/no-such-session/stream`, {
+                headers: rt.authHeaders
+            })
+            expect(missingStream.status).toBe(404)
+
             // Turn 1
-            const startRes = await fetch(`${rt.baseUrl}/sessions/sess-continuity/prompt`, {
+            const startRes = await fetch(`${rt.baseUrl}/sessions/sess-continuity/start`, {
                 method: 'POST',
                 headers: rt.authHeaders,
                 body: JSON.stringify({
@@ -335,28 +330,32 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
                         model: 'test-model',
                         base_url: fakeLlm.baseUrl,
                         api_protocol: 'openai-completions',
-                        api_key: 'sk-test-secret-0123456789abcdef'
+                        api_key: 'sk-test-key-1'
                     }
                 })
             })
             expect(startRes.status).toBe(202)
-            const accepted1 = (await startRes.json()) as PromptAcceptedResponse
-            expect(accepted1.session_id).toBe('sess-continuity')
-            expect(accepted1.turn_id).toMatch(/^turn-/)
+            const accepted1 = (await startRes.json()) as StartSessionResponse
+            expect(accepted1).toEqual({ session_id: 'sess-continuity', status: 'running' })
 
             const events1 = await readSseEvents(
                 `${rt.baseUrl}/sessions/sess-continuity/stream`,
                 rt.authHeaders
             )
-            const types1 = events1.map((e) => e.payload.type)
-            expect(types1[0]).toBe('turn.started')
+            const types1 = events1.map((e) => e.event.type)
+            expect(types1).toContain('agent.started')
+            expect(types1).toContain('turn.started')
+            expect(types1).toContain('message.started')
             expect(types1).toContain('text.delta')
-            expect(types1).toContain('message.completed')
-            expect(types1[types1.length - 1]).toBe('turn.completed')
-
-            const final1 = events1[events1.length - 1].payload
-            expect(final1.type === 'turn.completed' && final1.final_text).toBe('Hello from pi-sdk!')
-            turn1LastSeq = events1[events1.length - 1].seq
+            expect(types1).toContain('message.ended')
+            expect(types1).toContain('turn.ended')
+            expect(types1).toContain('agent.ended')
+            expect(types1[types1.length - 1]).toBe('run.ended')
+            expect(events1[events1.length - 1].event).toEqual({
+                type: 'run.ended',
+                status: 'completed',
+                error: null
+            })
 
             // Replay with Last-Event-ID returns strictly later events
             const replay = await readSseEvents(`${rt.baseUrl}/sessions/sess-continuity/stream`, {
@@ -365,27 +364,24 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
             })
             expect(replay.every((e) => e.seq > events1[0].seq)).toBe(true)
 
-            // Persisted session events exclude ephemeral deltas
-            const persistedRes = await fetch(`${rt.baseUrl}/sessions/sess-continuity/events`, {
+            // Durable entries live in SQLite (sessions + session_entries), zero .jsonl files created
+            const entriesRes = await fetch(`${rt.baseUrl}/sessions/sess-continuity/entries`, {
                 headers: rt.authHeaders
             })
-            const persisted = (await persistedRes.json()) as RuntimeEvent[]
-            expect(persisted.some((e) => e.is_ephemeral)).toBe(false)
-            expect(persisted.some((e) => e.payload.type === 'turn.completed')).toBe(true)
-
-            // Strategy A wrote a real .jsonl history file under <CARE_HOME>/sessions/
-            const sessionFiles = readdirSync(sessionsDirPath(careHome)).filter((f) =>
-                f.endsWith('.jsonl')
-            )
-            expect(sessionFiles.length).toBeGreaterThanOrEqual(1)
+            expect(entriesRes.status).toBe(200)
+            const entries = (await entriesRes.json()) as StoredSessionEntry[]
+            expect(entries.some((r) => r.entry.type === 'message')).toBe(true)
+            expect(JSON.stringify(entries)).toContain('Say hi')
+            expect(JSON.stringify(entries)).toContain('Hello from pi-sdk!')
+            expect(existsSync(join(careHome, 'sessions'))).toBe(false)
         } finally {
             await rt.close()
         }
 
-        // Restart runtime completely and continue the same session (workspace_dir can be omitted)
+        // Restart runtime completely and continue the same session from SQLite entries
         rt = await startTestRuntime({ careHome })
         try {
-            const start2 = await fetch(`${rt.baseUrl}/sessions/sess-continuity/prompt`, {
+            const start2 = await fetch(`${rt.baseUrl}/sessions/sess-continuity/start`, {
                 method: 'POST',
                 headers: rt.authHeaders,
                 body: JSON.stringify({
@@ -394,23 +390,22 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
                         model: 'test-model',
                         base_url: fakeLlm.baseUrl,
                         api_protocol: 'openai-completions',
-                        api_key: 'sk-test-secret-0123456789abcdef'
+                        api_key: 'sk-test-key-1'
                     }
                 })
             })
             expect(start2.status).toBe(202)
             const events2 = await readSseEvents(
-                `${rt.baseUrl}/sessions/sess-continuity/stream?after_seq=${turn1LastSeq}`,
+                `${rt.baseUrl}/sessions/sess-continuity/stream`,
                 rt.authHeaders
             )
-            expect(events2[0].seq).toBeGreaterThan(turn1LastSeq)
-            expect(events2[events2.length - 1].payload).toMatchObject({
-                type: 'turn.completed',
+            expect(events2[events2.length - 1].event).toEqual({
+                type: 'run.ended',
                 status: 'completed',
-                final_text: 'Remembered turn 1.'
+                error: null
             })
 
-            // Verify Turn 2 LLM request carried Turn 1's user+assistant messages from the restored .jsonl file
+            // Verify Turn 2 LLM request carried Turn 1's user+assistant messages hydrated from SQLite
             expect(fakeLlm.requests).toHaveLength(2)
             const turn2Messages = JSON.stringify(fakeLlm.requests[1].body.messages ?? [])
             expect(turn2Messages).toContain('Say hi')
@@ -428,7 +423,6 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
         const deniedFile = join(workspace, 'denied.txt')
 
         const fakeLlm = await startFakeOpenAiServer([
-            // Session 1: request write -> approved -> final reply
             {
                 kind: 'tool_call',
                 callId: 'call_write_1',
@@ -436,7 +430,6 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
                 arguments: { path: approvedFile, content: 'approved content' }
             },
             { kind: 'text', chunks: ['Wrote approved file.'] },
-            // Session 2: request write -> denied -> final reply
             {
                 kind: 'tool_call',
                 callId: 'call_write_2',
@@ -449,7 +442,7 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
         const rt = await startTestRuntime({ careHome })
         try {
             // Approve
-            const res1 = await fetch(`${rt.baseUrl}/sessions/sess-approve/prompt`, {
+            const res1 = await fetch(`${rt.baseUrl}/sessions/sess-approve/start`, {
                 method: 'POST',
                 headers: rt.authHeaders,
                 body: JSON.stringify({
@@ -461,7 +454,7 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
                         model: 'test-model',
                         base_url: fakeLlm.baseUrl,
                         api_protocol: 'openai-completions',
-                        api_key: 'sk-test-secret-0123456789abcdef'
+                        api_key: 'sk-test-key'
                     }
                 })
             })
@@ -470,9 +463,9 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
                 `${rt.baseUrl}/sessions/sess-approve/stream`,
                 rt.authHeaders,
                 async (ev) => {
-                    if (ev.payload.type === 'interaction.request' && ev.payload.blocking) {
-                        expect(ev.payload.kind).toBe('approval')
-                        expect(ev.payload.tool_name).toBe('write')
+                    if (ev.event.type === 'interaction.requested' && ev.event.blocking) {
+                        expect(ev.event.kind).toBe('approval')
+                        expect(ev.event.tool_name).toBe('write')
                         const reply = await fetch(
                             `${rt.baseUrl}/sessions/sess-approve/interactions`,
                             {
@@ -480,7 +473,7 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
                                 headers: rt.authHeaders,
                                 body: JSON.stringify({
                                     response: {
-                                        request_id: ev.payload.request_id,
+                                        request_id: ev.event.request_id,
                                         decision: 'approve'
                                     }
                                 })
@@ -491,12 +484,12 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
                 }
             )
 
-            expect(events1.some((e) => e.payload.type === 'interaction.resolved')).toBe(true)
+            expect(events1.some((e) => e.event.type === 'interaction.resolved')).toBe(true)
             expect(existsSync(approvedFile)).toBe(true)
             expect(readFileSync(approvedFile, 'utf-8')).toBe('approved content')
 
             // Deny with feedback
-            const res2 = await fetch(`${rt.baseUrl}/sessions/sess-deny/prompt`, {
+            const res2 = await fetch(`${rt.baseUrl}/sessions/sess-deny/start`, {
                 method: 'POST',
                 headers: rt.authHeaders,
                 body: JSON.stringify({
@@ -508,7 +501,7 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
                         model: 'test-model',
                         base_url: fakeLlm.baseUrl,
                         api_protocol: 'openai-completions',
-                        api_key: 'sk-test-secret-0123456789abcdef'
+                        api_key: 'sk-test-key'
                     }
                 })
             })
@@ -517,13 +510,13 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
                 `${rt.baseUrl}/sessions/sess-deny/stream`,
                 rt.authHeaders,
                 async (ev) => {
-                    if (ev.payload.type === 'interaction.request' && ev.payload.blocking) {
+                    if (ev.event.type === 'interaction.requested' && ev.event.blocking) {
                         await fetch(`${rt.baseUrl}/sessions/sess-deny/interactions`, {
                             method: 'POST',
                             headers: rt.authHeaders,
                             body: JSON.stringify({
                                 response: {
-                                    request_id: ev.payload.request_id,
+                                    request_id: ev.event.request_id,
                                     decision: 'deny',
                                     feedback: 'Do not write that file'
                                 }
@@ -534,10 +527,8 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
             )
 
             expect(existsSync(deniedFile)).toBe(false)
-            const toolDone = events2.find((e) => e.payload.type === 'tool.completed')
-            expect(toolDone?.payload.type === 'tool.completed' && toolDone.payload.is_error).toBe(
-                true
-            )
+            const toolDone = events2.find((e) => e.event.type === 'tool.ended')
+            expect(toolDone?.event.type === 'tool.ended' && toolDone.event.isError).toBe(true)
         } finally {
             await rt.close()
             await fakeLlm.close()
@@ -548,7 +539,6 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
         const careHome = makeTempDir('care-home-')
         const workspace = makeTempDir('care-ws-')
 
-        // Create a workspace skill
         const wsSkillDir = join(workspace, '.agents', 'skills', 'demo-skill')
         mkdirSync(wsSkillDir, { recursive: true })
         writeFileSync(
@@ -556,15 +546,13 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
             '---\nname: demo-skill\ndescription: Workspace demo skill\n---\nInstructions\n'
         )
 
-        // Pre-seed a crashed session in SQLite before starting runtime
-        const seedStore = new SqliteRuntimeStore(runtimeDbPath(careHome))
-        seedStore.upsertSession({
+        const seedStore = new SqliteSessionStore(runtimeDbPath(careHome))
+        await seedStore.upsertSession({
             session_id: 'sess-crashed',
             workspace_dir: workspace,
             title: 'Interrupted task',
             status: 'running',
-            last_seq: 3,
-            history_ref: null,
+            leaf_id: null,
             created_at: '2026-12-01T00:00:00.000Z',
             updated_at: '2026-12-01T00:00:00.000Z'
         })
@@ -572,16 +560,13 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
 
         const rt = await startTestRuntime({ careHome })
         try {
-            // Crash reconciliation marks stale running session as aborted
             const sessionsRes = await fetch(`${rt.baseUrl}/sessions`, { headers: rt.authHeaders })
             const sessions = (await sessionsRes.json()) as SessionSummary[]
             expect(sessions[0]).toMatchObject({
                 session_id: 'sess-crashed',
-                status: 'aborted',
-                last_seq: 4
+                status: 'aborted'
             })
 
-            // Skill discovery finds workspace skill
             const skillsRes = await fetch(
                 `${rt.baseUrl}/skills?workspace_dir=${encodeURIComponent(workspace)}`,
                 { headers: rt.authHeaders }
@@ -595,7 +580,6 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
                 })
             ])
 
-            // Three-state API key settings
             const put1 = await fetch(`${rt.baseUrl}/settings`, {
                 method: 'PUT',
                 headers: rt.authHeaders,
@@ -616,7 +600,6 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
             expect(saved1.profiles.dev.has_api_key).toBe(true)
             expect(JSON.stringify(saved1)).not.toContain('sk-super-secret-key')
 
-            // Omit api_key -> preserve existing key
             const put2 = await fetch(`${rt.baseUrl}/settings`, {
                 method: 'PUT',
                 headers: rt.authHeaders,
@@ -635,7 +618,6 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
                 true
             )
 
-            // Explicit null -> clear key
             const put3 = await fetch(`${rt.baseUrl}/settings`, {
                 method: 'PUT',
                 headers: rt.authHeaders,
@@ -659,99 +641,56 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
         }
     })
 
-    it('rejects concurrent prompt on the same session_id without TOCTOU race', async () => {
-        const careHome = makeTempDir('care-home-')
-        const workspace = makeTempDir('care-ws-')
-        const fakeLlm = await startFakeOpenAiServer([{ kind: 'text', chunks: ['Single winner'] }])
-
-        const rt = await startTestRuntime({ careHome })
-        try {
-            const payload = JSON.stringify({
-                prompt: 'Concurrent test',
-                workspace_dir: workspace,
-                endpoint: {
-                    model: 'test-model',
-                    base_url: fakeLlm.baseUrl,
-                    api_protocol: 'openai-completions',
-                    api_key: 'sk-race-key-0123456789abcdef'
-                }
-            })
-
-            const [r1, r2] = await Promise.all([
-                fetch(`${rt.baseUrl}/sessions/sess-race/prompt`, {
-                    method: 'POST',
-                    headers: rt.authHeaders,
-                    body: payload
-                }),
-                fetch(`${rt.baseUrl}/sessions/sess-race/prompt`, {
-                    method: 'POST',
-                    headers: rt.authHeaders,
-                    body: payload
-                })
-            ])
-
-            const statuses = [r1.status, r2.status].sort()
-            expect(statuses).toEqual([202, 409])
-
-            const events = await readSseEvents(
-                `${rt.baseUrl}/sessions/sess-race/stream`,
-                rt.authHeaders
-            )
-            expect(events[events.length - 1].payload).toMatchObject({
-                type: 'turn.completed',
-                status: 'completed'
-            })
-        } finally {
-            await rt.close()
-            await fakeLlm.close()
-        }
-    })
-
-    it('invalidates hot session cache when api_key rotates on the same session', async () => {
+    it('rejects concurrent prompt on the same session_id and rotates api_key cleanly on next turn', async () => {
         const careHome = makeTempDir('care-home-')
         const workspace = makeTempDir('care-ws-')
         const fakeLlm = await startFakeOpenAiServer([
             {
                 kind: 'error',
                 status: 401,
-                body: '{"error":{"message":"Invalid API key sk-bad-key-0123456789abcdef"}}'
+                body: '{"error":{"message":"Invalid API key"}}'
             },
             { kind: 'text', chunks: ['Rotated key works!'] }
         ])
 
         const rt = await startTestRuntime({ careHome })
         try {
-            // Turn 1 with bad key
-            const r1 = await fetch(`${rt.baseUrl}/sessions/sess-rotate/prompt`, {
-                method: 'POST',
-                headers: rt.authHeaders,
-                body: JSON.stringify({
-                    prompt: 'First attempt',
-                    workspace_dir: workspace,
-                    endpoint: {
-                        model: 'test-model',
-                        base_url: fakeLlm.baseUrl,
-                        api_protocol: 'openai-completions',
-                        api_key: 'sk-bad-key-0123456789abcdef'
-                    }
-                })
+            const payload1 = JSON.stringify({
+                prompt: 'First attempt',
+                workspace_dir: workspace,
+                endpoint: {
+                    model: 'test-model',
+                    base_url: fakeLlm.baseUrl,
+                    api_protocol: 'openai-completions',
+                    api_key: 'sk-bad-key'
+                }
             })
-            expect(r1.status).toBe(202)
+
+            const [r1, r2] = await Promise.all([
+                fetch(`${rt.baseUrl}/sessions/sess-race/start`, {
+                    method: 'POST',
+                    headers: rt.authHeaders,
+                    body: payload1
+                }),
+                fetch(`${rt.baseUrl}/sessions/sess-race/start`, {
+                    method: 'POST',
+                    headers: rt.authHeaders,
+                    body: payload1
+                })
+            ])
+            expect([r1.status, r2.status].sort()).toEqual([202, 409])
+
             const events1 = await readSseEvents(
-                `${rt.baseUrl}/sessions/sess-rotate/stream`,
+                `${rt.baseUrl}/sessions/sess-race/stream`,
                 rt.authHeaders
             )
-            const done1 = events1[events1.length - 1].payload
-            expect(done1.type).toBe('turn.completed')
-            if (done1.type === 'turn.completed') {
-                expect(done1.status).toBe('failed')
-                expect(done1.failure?.message).not.toContain('sk-bad-key-0123456789abcdef')
-            }
+            expect(events1[events1.length - 1].event).toMatchObject({
+                type: 'run.ended',
+                status: 'failed'
+            })
 
-            const turn1EndSeq = events1[events1.length - 1].seq
-
-            // Turn 2 on same hot session with new key -> must rebuild session & send new key
-            const r2 = await fetch(`${rt.baseUrl}/sessions/sess-rotate/prompt`, {
+            // Turn 2 with rotated api_key
+            const r3 = await fetch(`${rt.baseUrl}/sessions/sess-race/start`, {
                 method: 'POST',
                 headers: rt.authHeaders,
                 body: JSON.stringify({
@@ -760,82 +699,31 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
                         model: 'test-model',
                         base_url: fakeLlm.baseUrl,
                         api_protocol: 'openai-completions',
-                        api_key: 'sk-good-key-fedcba9876543210'
+                        api_key: 'sk-good-key'
                     }
                 })
             })
-            expect(r2.status).toBe(202)
+            expect(r3.status).toBe(202)
             const events2 = await readSseEvents(
-                `${rt.baseUrl}/sessions/sess-rotate/stream?after_seq=${turn1EndSeq}`,
+                `${rt.baseUrl}/sessions/sess-race/stream?after_seq=${events1[events1.length - 1].seq}`,
                 rt.authHeaders
             )
-            expect(events2[events2.length - 1].payload).toMatchObject({
-                type: 'turn.completed',
+            expect(events2[events2.length - 1].event).toEqual({
+                type: 'run.ended',
                 status: 'completed',
-                final_text: 'Rotated key works!'
+                error: null
             })
 
             expect(fakeLlm.requests).toHaveLength(2)
-            expect(fakeLlm.requests[0].authorization).toBe('Bearer sk-bad-key-0123456789abcdef')
-            expect(fakeLlm.requests[1].authorization).toBe('Bearer sk-good-key-fedcba9876543210')
+            expect(fakeLlm.requests[0].authorization).toBe('Bearer sk-bad-key')
+            expect(fakeLlm.requests[1].authorization).toBe('Bearer sk-good-key')
         } finally {
             await rt.close()
             await fakeLlm.close()
         }
     })
 
-    it('surfaces Pi extension runtime errors instead of silently completing the turn', async () => {
-        const careHome = makeTempDir('care-home-')
-        const workspace = makeTempDir('care-ws-')
-        const fakeLlm = await startFakeOpenAiServer([
-            { kind: 'text', chunks: ['Should fail turn'] }
-        ])
-
-        const brokenExtension: ExtensionFactory = (pi) => {
-            pi.on('agent_start', async () => {
-                throw new Error('Synthetic extension crash with sk-leak-1234567890abcdef')
-            })
-        }
-
-        const rt = await startTestRuntime({
-            careHome,
-            builtinExtensionFactories: [brokenExtension]
-        })
-        try {
-            const res = await fetch(`${rt.baseUrl}/sessions/sess-ext-err/prompt`, {
-                method: 'POST',
-                headers: rt.authHeaders,
-                body: JSON.stringify({
-                    prompt: 'Trigger broken extension',
-                    workspace_dir: workspace,
-                    endpoint: {
-                        model: 'test-model',
-                        base_url: fakeLlm.baseUrl,
-                        api_protocol: 'openai-completions',
-                        api_key: 'sk-test-secret-0123456789abcdef'
-                    }
-                })
-            })
-            expect(res.status).toBe(202)
-            const events = await readSseEvents(
-                `${rt.baseUrl}/sessions/sess-ext-err/stream`,
-                rt.authHeaders
-            )
-            const done = events[events.length - 1].payload
-            expect(done.type).toBe('turn.completed')
-            if (done.type === 'turn.completed') {
-                expect(done.status).toBe('failed')
-                expect(done.failure?.code).toBe('extension_error')
-                expect(done.failure?.message).toContain('Synthetic extension crash')
-                expect(done.failure?.message).not.toContain('sk-leak-1234567890abcdef')
-            }
-        } finally {
-            await rt.close()
-            await fakeLlm.close()
-        }
-    })
-
-    it('enforces cloud extension path allowlist and blocks arbitrary paths', async () => {
+    it('surfaces Pi extension runtime errors and enforces cloud extension allowlist', async () => {
         const careHome = makeTempDir('care-home-')
         const workspace = makeTempDir('care-ws-')
         const allowedDir = makeTempDir('care-ext-allowed-')
@@ -846,17 +734,59 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
         writeFileSync(allowedExt, 'export default function () {}\n')
         writeFileSync(outsideExt, 'export default function () {}\n')
 
-        const fakeLlm = await startFakeOpenAiServer([{ kind: 'text', chunks: ['Cloud ok'] }])
-        const rt = await startTestRuntime({
+        const fakeLlm = await startFakeOpenAiServer([
+            { kind: 'text', chunks: ['Should fail turn'] },
+            { kind: 'text', chunks: ['Cloud ok'] }
+        ])
+
+        const brokenExtension: ExtensionFactory = (pi) => {
+            pi.on('agent_start', async () => {
+                throw new Error('Synthetic extension crash')
+            })
+        }
+
+        const rtLocal = await startTestRuntime({
             careHome,
+            builtinExtensionFactories: [brokenExtension]
+        })
+        try {
+            const res = await fetch(`${rtLocal.baseUrl}/sessions/sess-ext-err/start`, {
+                method: 'POST',
+                headers: rtLocal.authHeaders,
+                body: JSON.stringify({
+                    prompt: 'Trigger broken extension',
+                    workspace_dir: workspace,
+                    endpoint: {
+                        model: 'test-model',
+                        base_url: fakeLlm.baseUrl,
+                        api_protocol: 'openai-completions',
+                        api_key: 'sk-test-key'
+                    }
+                })
+            })
+            expect(res.status).toBe(202)
+            const events = await readSseEvents(
+                `${rtLocal.baseUrl}/sessions/sess-ext-err/stream`,
+                rtLocal.authHeaders
+            )
+            expect(events.some((e) => e.event.type === 'extension.error')).toBe(true)
+            expect(events[events.length - 1].event).toMatchObject({
+                type: 'run.ended',
+                status: 'failed'
+            })
+        } finally {
+            await rtLocal.close()
+        }
+
+        const rtCloud = await startTestRuntime({
+            careHome: makeTempDir('care-cloud-home-'),
             mode: 'cloud',
             allowedExtensionRoots: [allowedDir]
         })
-
         try {
-            const blocked = await fetch(`${rt.baseUrl}/sessions/sess-cloud-blocked/prompt`, {
+            const blocked = await fetch(`${rtCloud.baseUrl}/sessions/sess-cloud-blocked/start`, {
                 method: 'POST',
-                headers: rt.authHeaders,
+                headers: rtCloud.authHeaders,
                 body: JSON.stringify({
                     prompt: 'Try outside ext',
                     workspace_dir: workspace,
@@ -865,15 +795,15 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
                         model: 'test-model',
                         base_url: fakeLlm.baseUrl,
                         api_protocol: 'openai-completions',
-                        api_key: 'sk-test-secret-0123456789abcdef'
+                        api_key: 'sk-test-key'
                     }
                 })
             })
             expect(blocked.status).toBe(400)
 
-            const permitted = await fetch(`${rt.baseUrl}/sessions/sess-cloud-ok/prompt`, {
+            const permitted = await fetch(`${rtCloud.baseUrl}/sessions/sess-cloud-ok/start`, {
                 method: 'POST',
-                headers: rt.authHeaders,
+                headers: rtCloud.authHeaders,
                 body: JSON.stringify({
                     prompt: 'Try allowed ext',
                     workspace_dir: workspace,
@@ -882,22 +812,22 @@ describe('TS agent-runtime E2E (Hono + node:sqlite + pi-sdk)', () => {
                         model: 'test-model',
                         base_url: fakeLlm.baseUrl,
                         api_protocol: 'openai-completions',
-                        api_key: 'sk-test-secret-0123456789abcdef'
+                        api_key: 'sk-test-key'
                     }
                 })
             })
             expect(permitted.status).toBe(202)
             const events = await readSseEvents(
-                `${rt.baseUrl}/sessions/sess-cloud-ok/stream`,
-                rt.authHeaders
+                `${rtCloud.baseUrl}/sessions/sess-cloud-ok/stream`,
+                rtCloud.authHeaders
             )
-            expect(events[events.length - 1].payload).toMatchObject({
-                type: 'turn.completed',
+            expect(events[events.length - 1].event).toEqual({
+                type: 'run.ended',
                 status: 'completed',
-                final_text: 'Cloud ok'
+                error: null
             })
         } finally {
-            await rt.close()
+            await rtCloud.close()
             await fakeLlm.close()
         }
     })

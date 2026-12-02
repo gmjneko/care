@@ -85,16 +85,16 @@ export const SessionSummarySchema = z.object({
     workspace_dir: z.string(),
     title: z.string(),
     status: SessionStatusSchema,
-    last_seq: z.number().int().nonnegative(),
+    leaf_id: z.string().nullable(),
+    active_base_entry_seq: z.number().int().nonnegative().nullable(),
     created_at: z.string(),
     updated_at: z.string()
 })
 export type SessionSummary = z.infer<typeof SessionSummarySchema>
 
-export const PromptSessionRequestSchema = z.object({
+export const StartSessionRequestSchema = z.object({
     prompt: z.string().trim().min(1, 'prompt is required'),
     workspace_dir: z.string().trim().min(1).nullable().optional().default(null),
-    turn_id: z.string().trim().min(1).nullable().optional().default(null),
     profile: z.string().trim().min(1).nullable().optional().default(null),
     endpoint: ModelEndpointInputSchema.nullable().optional().default(null),
     thinking_level: ThinkingLevelSchema.nullable().optional().default(null),
@@ -104,16 +104,14 @@ export const PromptSessionRequestSchema = z.object({
     skills: z.array(z.string().trim().min(1)).optional(),
     extensions: z.array(z.string().trim().min(1)).optional()
 })
-export type PromptSessionRequest = z.input<typeof PromptSessionRequestSchema>
-export type ParsedPromptSessionRequest = z.infer<typeof PromptSessionRequestSchema>
+export type StartSessionRequest = z.input<typeof StartSessionRequestSchema>
+export type ParsedStartSessionRequest = z.infer<typeof StartSessionRequestSchema>
 
-export const PromptAcceptedResponseSchema = z.object({
+export const StartSessionResponseSchema = z.object({
     session_id: z.string(),
-    turn_id: z.string(),
-    status: SessionStatusSchema,
-    last_seq: z.number().int().nonnegative()
+    status: SessionStatusSchema
 })
-export type PromptAcceptedResponse = z.infer<typeof PromptAcceptedResponseSchema>
+export type StartSessionResponse = z.infer<typeof StartSessionResponseSchema>
 
 export const MessageControlRequestSchema = z.object({
     message: z.string().trim().min(1, 'message is required')

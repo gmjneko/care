@@ -20,10 +20,6 @@ export function runtimeDbPath(careHome?: string): string {
     return join(resolveCareHome(careHome), DEFAULT_DB_FILENAME)
 }
 
-export function sessionsDirPath(careHome?: string): string {
-    return join(resolveCareHome(careHome), 'sessions')
-}
-
 export function globalSkillsDirPath(careHome?: string): string {
     return join(resolveCareHome(careHome), 'skills')
 }

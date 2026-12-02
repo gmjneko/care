@@ -1,24 +1,22 @@
 import { serve } from '@hono/node-server'
-import { loadServerConfig } from './config.ts'
-import { runtimeDbPath } from './paths.ts'
-import { SessionService } from './runtime/session-service.ts'
-import { createRuntimeApp } from './server.ts'
-import { FileSessionHistoryStore } from './storage/file-history-store.ts'
-import { SqliteRuntimeStore } from './storage/sqlite-store.ts'
+import { AgentRuntime } from './agent/runtime.ts'
+import { loadServerConfig } from './server/config.ts'
+import { createRuntimeApp } from './server/server.ts'
+import { runtimeDbPath } from './local/paths.ts'
+import { SqliteSessionStore } from './store/sqlite.ts'
 
 async function main(): Promise<void> {
     const config = loadServerConfig()
-    const store = new SqliteRuntimeStore(runtimeDbPath(config.careHome))
-    const historyStore = new FileSessionHistoryStore(config.careHome)
-    const sessionService = new SessionService({
+    const store = new SqliteSessionStore(runtimeDbPath(config.careHome))
+    const runtime = new AgentRuntime({
         mode: config.mode,
         careHome: config.careHome,
         allowedExtensionRoots: config.allowedExtensionRoots,
-        store,
-        historyStore
+        store
     })
+    await runtime.init()
 
-    const app = createRuntimeApp({ config, sessionService })
+    const app = createRuntimeApp({ config, runtime })
 
     const server = serve(
         {
@@ -38,7 +36,7 @@ async function main(): Promise<void> {
         if (shuttingDown) return
         shuttingDown = true
         console.log(`[care-runtime] Received ${signal}, shutting down...`)
-        await sessionService.shutdown()
+        await runtime.shutdown()
         server.close(() => {
             process.exit(0)
         })

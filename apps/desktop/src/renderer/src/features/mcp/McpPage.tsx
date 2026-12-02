@@ -14,7 +14,7 @@ export function McpPage(): React.JSX.Element {
           MCP 与 Pi 扩展插件
         </h1>
         <p className="mt-1 text-ui text-[var(--text-secondary)]">
-          运行时基于 TypeScript `pi-sdk`（`@mariozechner/pi-coding-agent`）进程内集成，支持通过
+          运行时基于 TypeScript `pi-sdk`（`@earendil-works/pi-coding-agent`）进程内集成，支持通过
           `ExtensionFactory` 挂载工具审批、自定义工具与 MCP 桥接插件。
         </p>
       </div>

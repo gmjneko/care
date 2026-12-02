@@ -178,12 +178,12 @@ export function ComposerCard({
 
         <div className="flex items-center gap-1.5">
           {/* Compact token usage indicator */}
-          {latestUsage && (latestUsage.total_tokens ?? 0) > 0 && (
+          {latestUsage && latestUsage.totalTokens > 0 && (
             <span
-              title={`输入 ${latestUsage.input_tokens ?? 0} · 输出 ${latestUsage.output_tokens ?? 0} · 缓存命中 ${latestUsage.cached_input_tokens ?? 0}`}
+              title={`输入 ${latestUsage.input} · 输出 ${latestUsage.output} · 缓存 ${latestUsage.cacheRead + latestUsage.cacheWrite}`}
               className="hidden items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 text-caption text-[var(--text-muted)] sm:inline-flex"
             >
-              {formatTokens(latestUsage.total_tokens ?? 0)} tok
+              {formatTokens(latestUsage.totalTokens)} tok
             </span>
           )}
 

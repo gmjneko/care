@@ -28,7 +28,7 @@
 
 | 维度 | 设计目标 |
 | :--- | :--- |
-| **进程内底座与原生扩展** | 基于 `@mariozechner/pi-coding-agent`（`pi-sdk`）作为进程内单 Agent 底座，直接获得代码级 TS 扩展（`ExtensionFactory`）、纯内存凭据注入与纯内存 Promise 热审批；同时通过统一 `RuntimeEvent` 契约保持与上层应用及控制面的解耦，未来按需可扩展接入其他 Agent 引擎。 |
+| **进程内底座与原生扩展** | 基于 `@earendil-works/pi-coding-agent`（`pi-sdk`）作为进程内单 Agent 底座，直接获得代码级 TS 扩展（`ExtensionFactory`）、纯内存凭据注入与纯内存 Promise 热审批；同时通过统一 `RuntimeEvent` 契约保持与上层应用及控制面的解耦，未来按需可扩展接入其他 Agent 引擎。 |
 | **极简 `Session` 模型与多 Agent 演进** | 主动移除重型 Workflow / LangGraph 编排层与冗余 `Run` 顶层资源，回归以 **`Session`（单 Agent 上下文会话）** 为唯一顶层资源的极简模型。微观层 Subagent / Agent Team 协作通过多个关联 `Session` 并行协作建模；宏观层跨角色交付流由控制面 `platform-task` 的任务 DAG 与版本化 Artifact 承接。 |
 | **本地/云端同构** | 全栈 TypeScript Monorepo 统一管理前端、共享协议（`@care/protocol`）与 `services/agent-runtime`；本地复用 Electron 内置 Node（`ELECTRON_RUN_AS_NODE=1`）拉起单进程 Sidecar，云端直接以精简 `node:22-slim` 容器运行，复用**同一套代码与协议**。 |
 | **企业级安全治理** | 模型密钥不出服务端（本地走纯内存注入不落盘，云端统一走 AI Gateway）、云端任务强沙箱隔离、工作区资产与结构化数据具备细粒度 RBAC 权限及完整操作审计。 |
@@ -59,21 +59,21 @@
 │  本地执行面 (Electron Node Sidecar) │   │        Java 企业控制面 & 工作区后端 (Spring Boot)   │
 │  ELECTRON_RUN_AS_NODE=1            │   │                                                   │
 │  TS AgentRuntime (MODE=local, Hono)│◄─►│  • 组织认证与 RBAC       • 团队工作区 & Git 映射    │
-│  ├─ SessionService (串行锁/热池/SSE)│同步│  • 版本化产物库 (OSS)    • 任务 DAG / 看板 / 触发器 │
-│  ├─ PiSessionFactory (进程内 pi-sdk)│   │  • 会话流转 & 租约快照   • 审批流与 IM(@CARE) 网关  │
+│  ├─ AgentRuntime (并发占坑/SSE 扇出)│同步│  • 版本化产物库 (OSS)    • 任务 DAG / 看板 / 触发器 │
+│  ├─ createPiSession (进程内 pi-sdk) │   │  • 会话流转 & 租约快照   • 审批流与 IM(@CARE) 网关  │
 │  │   ├─ 扩展：approval-gate / MCP   │   │  • 云端沙箱调度器        • 企业 MCP Server 网关     │
-│  │   ├─ PiEventNormalizer          │   │  • 统一 AI Gateway (LLM 代理/配额/预算/脱敏/审计)   │
+│  │   ├─ mapPiEvent (点分零损失映射) │   │  • 统一 AI Gateway (LLM 代理/配额/预算/脱敏/审计)   │
 │  │   └─ PiUiBridge (内存 Promise)   │   └─────────────────────────┬─────────────────────────┘
-│  └─ 可插拔存储 (node:sqlite + 策略A) │                             │ 沙箱调度 / 任务下发 / 事件回传
+│  └─ SessionStore (node:sqlite WAL) │                             │ 沙箱调度 / 任务下发 / 事件回传
 │                                    │                             ▼
 │  宿主机：用户本机目录 & 终端          │   ┌───────────────────────────────────────────────────┐
 └────────────────────────────────────┘   │      云端执行面 (Docker / K8s + gVisor 隔离沙箱)   │
                                          │                                                   │
                                          │  TS AgentRuntime (MODE=cloud, 同构 node:22-slim)   │
-                                         │  ├─ SessionService (热会话池 / SSE 扇出 / 串行锁)  │
-                                         │  ├─ PiSessionFactory (进程内 pi-sdk + 内存凭据)    │
-                                         │  │   └─ approval-gate / 企业 MCP 扩展 / 事件归一化 │
-                                         │  └─ 可插拔存储：云端 RuntimeStore + 策略 B (DB/OSS) │
+                                         │  ├─ AgentRuntime (会话编排 / SessionStreamHub)     │
+                                         │  ├─ createPiSession (进程内 pi-sdk + 内存凭据)     │
+                                         │  │   └─ approval-gate / 企业 MCP 扩展 / 零损失映射 │
+                                         │  └─ 异步 SessionStore：MySQL / PostgreSQL 持久化   │
                                          │                                                   │
                                          │  隔离环境：Git Worktree + 挂载共享产物 + 出网白名单  │
                                          └───────────────────────────────────────────────────┘
@@ -85,7 +85,7 @@
 | :--- | :--- | :--- |
 | **`packages/protocol`**（TypeScript + Zod v4） | 唯一协议真相源 | 定义 `RuntimeEvent`、Session / Turn / Interaction / Settings / Skill 等全部契约与校验规则；零运行时副作用，`apps/desktop` 与 `services/agent-runtime` 直接共享，后续对接企业后端时按需单向导出 JSON Schema。 |
 | **`apps/desktop` & `apps/mobile-web`**（TypeScript / Electron / React） | 终端交互与工作台壳层 | Electron 桌面壳（拉起/守护本地 Node Sidecar、Preload 白名单 IPC、本地 Git Diff / 文件预览 / 外部 IDE 唤起）、壳层（`shell/`）与业务功能（`features/`）通过三大声明式注册表彻底解耦；Renderer 严禁直接触碰 Node/FS；后续与 Web/H5 共享工作台 UI（含团队看板与 DAG 视图）。 |
-| **`services/agent-runtime`**（TypeScript / Node.js 22+ / Hono / `pi-sdk`） | 无 UI 依赖的同构 AI 运行时 | 单一 `Session` 生命周期管理、单 Session 串行锁、热会话池、进程内 `pi-sdk` 会话装配与纯内存凭据注入、代码级 TS 扩展（`approval-gate` / 后续 MCP 与子 Agent）、事件归一化与可插拔双层存储；本地复用 Electron 内置 Node，云端直接以 `node:22-slim` 容器运行。 |
+| **`services/agent-runtime`**（TypeScript / Node.js 22+ / Hono / `pi-sdk`） | 无 UI 依赖的同构 AI 运行时 | 极薄事件驱动封装：单 `Session` 生命周期编排、按需水合/释放的进程内 `pi-sdk` 会话装配与纯内存凭据注入、代码级 TS 扩展（`approval-gate` / 后续 MCP 与子 Agent）、点分零语义损失事件流与单一异步数据库存储（`SessionStore`）；本地复用 Electron 内置 Node，云端直接以 `node:22-slim` 容器运行。 |
 | **`services/platform-java`**（Java 21 / Spring Boot 4.x） | 企业控制面 & 工作区后端 | 企业侧唯一真相源（Single Source of Truth）：认证鉴权、工作区与多类共享资产、轻量任务 DAG 与事件触发器、会话流转与租约、团队看板聚合、审批流与 IM 双向消息网关、企业 MCP Server、云端沙箱调度与 AI Gateway。 |
 
 ---
@@ -103,37 +103,33 @@
      * **宏观层（跨角色交付流）**：跨人/跨角色的复杂交付（如 PM → 研发 → 测试）仍由控制面 `platform-task` 的任务 DAG 与版本化 Artifact 契约承接，每个下游任务在干净的新 `Session` 中按需挂载前置产物摘要与 Git 基准分支，控制 Token 成本与注意力退化。
 
 2. **进程内 `pi-sdk` 集成与核心组件**
-   * **零子进程胶水**：进程内直接调用 `@mariozechner/pi-coding-agent`（`pi-sdk`）的 `createAgentSession()`，彻底消除 `pi --mode rpc` 子进程生命周期管理、JSONL 字节分帧、临时 `models.json` 目录与跨平台进程树回收开销。
-   * **会话并发控制与热会话池（`SessionService` + `HotSessionPool` + `SessionStreamHub`）**：
-     * `SessionService` 维护单 Session 串行占坑锁，防止同一会话并发写入，同时管理 Turn 生命周期与云端安全校验；
-     * `HotSessionPool` 按 `session_id` 缓存活跃 `ManagedPiSession`（默认 15 分钟空闲 TTL 自动 `dispose()`），当模型、API Key 哈希、工作目录、工具策略或扩展列表变化时，配置指纹自动失效并基于持久化历史重建会话；
-     * `SessionStreamHub` 统一分配会话级单调 `seq`、缓冲当前活跃 Turn 并向多端 SSE 订阅者扇出；桌面端与移动端运行中干预直接映射至 `pi-sdk` 的 `steer`（实时插话纠偏）、`follow-up`（排队追加）与 `abort`（先取消挂起审批再中止执行）。
-   * **纯内存凭据注入与隔离资源加载（`PiSessionFactory`）**：
-     * 使用 `AuthStorage.inMemory()` + `ModelRegistry.inMemory(authStorage)` 动态注册模型与凭据，**零临时文件、零明文密钥落盘**；
+   * **零子进程胶水**：单 Node 进程内直接调用 `@earendil-works/pi-coding-agent`（`pi-sdk` 1.7+）的 `createAgentSession()` 并发运行多个 `AgentSession` 实例，彻底消除 `pi --mode rpc` 子进程生命周期管理、JSONL 字节分帧、临时 `models.json` 目录与跨平台进程树回收开销。
+   * **会话编排与实时流扇出（`AgentRuntime` + `SessionStreamHub`）**：
+     * `AgentRuntime` 维护 `activeSessions` 并发占坑，按需从数据库水合历史 `SessionEntry` 并创建 `AgentSession`，运行结束 `flush()` 落库后即 `dispose()`，天然免去配置指纹缓存、密钥轮换失效和空闲内存驻留问题；
+     * `SessionStreamHub` 为活跃会话分配单调递增 `seq`、维护有界内存缓冲并向多端 SSE 订阅者扇出；运行中干预直接映射至 `pi-sdk` 的 `steer`（实时插话纠偏）、`follow-up`（排队追加）与 `abort`（先取消挂起审批再中止执行）。
+   * **纯内存凭据注入与隔离资源加载（`createPiSession`）**：
+     * 使用 `ModelRuntime.create({ credentials: inMemoryCredentials, modelsPath: null })` 动态注册模型与凭据，**零临时文件、零明文密钥落盘**；
      * 通过 `DefaultResourceLoader` 默认设置 `noExtensions: true` 防止宿主机 `~/.pi/agent/extensions` 意外污染，仅显式装配 CARE 内置 `extensionFactories` 与受控扩展路径。
-   * **统一事件流与双通道分离（`PiEventNormalizer`）**：
-     * 将 `AgentSessionEvent` 归一化为标准 `RuntimeEvent` 信封 `{ seq, timestamp, session_id, turn_id, is_ephemeral, payload }`；
-     * **瞬时增量事件（`is_ephemeral = true`）**：`text.delta`、`thinking.delta`、`tool.output_delta`，仅经 SSE 实时推送，不落库；
-     * **持久化权威事件（`is_ephemeral = false`）**：`turn.started`、`turn.completed`、`runtime.error`、`message.completed`、`tool.started`、`tool.completed`、`compaction`、`retry`、`usage.updated`、`interaction.request`、`interaction.resolved`，全量落库保障实时流与历史回放同源一致。
+   * **点分命名 + 零语义损失事件流（`mapPiEvent`）**：
+     * 外层 `RuntimeEvent` 信封为 `{ seq, timestamp, session_id, event }`；
+     * `mapPiEvent` 将 `pi-sdk` 全部原生 `AgentSessionEvent` 1:1 映射为 `大类型.小类型`（`agent.*`、`turn.*`、`message.*`、`text.delta`、`thinking.delta`、`toolcall.delta`、`tool.*`、`session.*`、`compaction.*`、`retry.*`）并完整保留所有原生字段；
+     * 运行时仅补充 4 类事件：`interaction.requested`、`interaction.resolved`、`extension.error` 与终态 `run.ended`。
 
 3. **进程内热审批与代码级扩展机制（Human-in-the-Loop）**
-   * 借助 `pi-sdk` 的 `extensionFactories`，工具拦截、MCP 桥接与上下文注入均以代码级 TS 插件运行在 `services/agent-runtime/src/pi/extensions/` 内，无需跨进程 IPC。
-   * **工具级热审批（`approval-gate` + `PiUiBridge`）**：内置 `approval-gate` 监听 `pi.on("tool_call", ...)`，开启 `approval_enabled` 且命中高危工具（如 `bash` / `edit` / `write`）时，经 `PiUiBridge`（实现 `ExtensionUIContext`）发出 `interaction.request(kind="approval", tool_name, arguments)` 并在内存挂起 Promise；本地由桌面端内联审批卡裁决，云端由 Java 控制面推送 IM / H5 交互卡片，收到裁决调用 `POST /sessions/:sessionId/interactions` 唤醒 Promise 原地放行，或向模型返回 `{ block: true, reason }` 由模型自行调整方案。
-   * **后续内置扩展演进**：MCP 桥接扩展（支持本地 stdio 与企业远程 Streamable HTTP MCP）、团队规范/上下文注入与子 Agent 工具均通过同一 `extensions/` 装配点平滑接入。
+   * 借助 `pi-sdk` 的 `extensionFactories`，工具拦截、MCP 桥接与上下文注入均以代码级 TS 插件运行在 `services/agent-runtime/src/agent/extensions/` 内，无需跨进程 IPC。
+   * **工具级热审批（`approval-gate` + `PiUiBridge`）**：内置 `approval-gate` 监听 `pi.on("tool_call", ...)`，开启 `approval_enabled` 且命中高危工具（如 `bash` / `edit` / `write`）时，经 `PiUiBridge`（实现 `ExtensionUIContext`）发出 `interaction.requested(kind="approval", tool_name, arguments)` 并在内存挂起 Promise；本地由桌面端内联审批卡裁决，云端由 Java 控制面推送 IM / H5 交互卡片，收到裁决调用 `POST /sessions/:sessionId/interactions` 唤醒 Promise 原地放行，或向模型返回 `{ block: true, reason }` 由模型自行调整方案。
+   * **后续内置扩展演进**：`pi-sdk` 1.7+ 已内置 `createMcpExtension`，团队规范/上下文注入与子 Agent 工具均通过同一 `extensions/` 装配点平滑接入。
 
-4. **本地数据目录与可插拔双层存储（Local → Cloud 演进接缝）**
+4. **本地数据目录与单一异步数据库存储（彻底取代 `.jsonl`）**
    * 本地数据默认统一收口在 `~/.care/`（支持 `CARE_HOME` 环境变量覆盖）：
      ```text
      ~/.care/
      ├── settings.json        # 本地模型 Profile、自定义 Skills 与 Pi 扩展路径（POSIX 0600 原子写入）
-     ├── care.sqlite          # Node 原生 node:sqlite (WAL)：care_sessions 元数据与非瞬时事件日志
-     ├── sessions/            # 策略 A：Pi 原生树状会话历史 *.jsonl
+     ├── care.sqlite          # Node 原生 node:sqlite (WAL)：sessions 与 session_entries 两张表（单一真相源）
      └── skills/              # 用户全局个人 SKILL.md 目录
      ```
-   * **应用元数据与事件（`RuntimeStore`）**：本地默认使用 `SqliteRuntimeStore`（Node 原生 `node:sqlite`，零 C++ 原生模块编译依赖），服务启动时通过 `reconcileInterruptedSessions()` 自动收敛崩溃遗留的 `running` / `waiting_interaction` 会话；云端可无缝切换为 PostgreSQL / 控制面 API 实现。
-   * **Pi 对话历史（`PiSessionHistoryStore`）**：抽象 `open / flush / delete` 三个方法解耦会话树存储：
-     * **当前策略 A（`FileSessionHistoryStore`）**：直接由 `pi-sdk` `SessionManager.open/create` 落盘到 `~/.care/sessions/*.jsonl`，100% 兼容原生树状分支与压缩；
-     * **未来云端策略 B（已预留接口）**：通过 `SessionManager.inMemory()` 接管会话树，每次 Turn 结束后由 `flush()` 将 entries 统一写入云端数据库或对象存储，彻底消除散落 `.jsonl` 文件，并无损支撑 Local ↔ Cloud 跨端迁移与云端容器休眠唤醒。
+   * **单一真相源（`SessionStore` + `createDbSessionManager`）**：彻底移除 `~/.care/sessions/*.jsonl` 与重复的事件表。基于 `SessionManager.inMemory()` 从数据库 `session_entries` 水合完整树结构（保留 `id`、`parentId`、`timestamp`、`leaf_id`），并拦截持久化钩子将每条新增 `SessionEntry` 实时写入数据库；前端历史回放（`GET /sessions/:id/entries`）与模型上下文共享同一份真相源。
+   * **本地 SQLite ↔ 云端 MySQL/PostgreSQL 无缝切换**：`SessionStore` 全异步接口设计，本地默认 `SqliteSessionStore`（启动时 `reconcileInterruptedSessions()` 自动收敛异常中断会话），云端/服务端直接实现 `MysqlSessionStore` / `PostgresSessionStore` 替换即可。
 
 ---
 
@@ -183,7 +179,7 @@ Workspace（团队工作区：成员/RBAC、Git Repo、云端环境模板、共�
   3. **自动交接简报（Handover Brief）**：每次发起流转或云端停机时，自动生成结构化交接简报（已完成事项、当前卡点、代码变更清单、产物链接与待确认风险），作为接收人打开会话的第一眼视图，无需翻阅数百轮历史消息。
   4. **隐私边界与执行身份强制切换**：
      * **可见性分级**：个人日常试错会话默认 `Private`（仅本人可见），仅绑定到团队 Task 或主动分享/流转的会话升级为 `Team`，避免引发员工“被全程监控”抵触；
-     * **历史脱敏与身份切换**：流转前自动对会话与工具输出执行凭据脱敏；接收人接手续聊时，AI Gateway 与企业 MCP **强制切换为接收人自身的 RBAC 身份与短期 Token**（依托无密钥 Checkpoint + `AuthStorage.inMemory` 恢复时重注凭据机制），绝不沿用前任权限。
+     * **历史脱敏与身份切换**：跨人流转前由控制面执行凭据脱敏；接收人接手续聊时，AI Gateway 与企业 MCP **强制切换为接收人自身的 RBAC 身份与短期 Token**（依托无密钥 Checkpoint + `ModelRuntime` 内存凭据重注机制），绝不沿用前任权限。
 
 #### 场景二：任务拆分与 DAG 依赖流转 + 团队工作台看板
 * **克制边界**：CARE 不重造包含工时、迭代、故事点的重型 Jira，聚焦做 **AI 可执行交付流（Execution Graph）**，与企业已有项目管理工具（Jira / 飞书项目 / Tapd）通过关联单号及 MCP/Webhook 轻耦合对接。
@@ -239,7 +235,7 @@ Workspace（团队工作区：成员/RBAC、Git Repo、云端环境模板、共�
 #### 4. 云端安全、弱网续传与算力回收
 * **强隔离沙箱**：AI 生成的代码和 `bash` 命令绝不在业务后端宿主机运行。每个云端任务运行于独立容器/沙箱（初期 Docker 非 root + CPU/内存/磁盘配额 + 出网白名单；生产演进至 K8s + gVisor / Kata / Firecracker）。
 * **断网续传**：本地通过 `SessionStreamHub` + `after_seq` / `Last-Event-ID` 断点续传；云端由 Java 后端为每个会话维护只追加 Event Log（Redis Streams 实时推送 + DB 持久化），移动端重连时携带 `last_seq` 补齐缺失事件，不丢进度与审批请求。
-* **长等休眠唤醒（Suspend/Resume）**：移动端审批可能延迟数小时。若审批挂起超过阈值（如 30 分钟），调度器自动通过策略 B `PiSessionHistoryStore` 固化工作区快照与 `SessionCheckpoint` 并销毁计算容器释放算力；用户点击审批后再秒级拉起沙箱恢复执行。
+* **长等休眠唤醒（Suspend/Resume）**：移动端审批可能延迟数小时。若审批挂起超过阈值（如 30 分钟），调度器依托云端 `SessionStore`（`session_entries` 已实时落库）固化工作区快照并销毁计算容器释放算力；用户点击审批后再秒级拉起沙箱恢复执行。
 * **移动端最快落地形态**：初期优先对接企业已有 IM（飞书 / 企微 / 钉钉）的交互式卡片 + 轻量 H5 详情页，实现审批、进度查看与消息下发。
 
 ---
@@ -253,8 +249,8 @@ Workspace（团队工作区：成员/RBAC、Git Repo、云端环境模板、共�
 | 组织鉴权、工作区、版本化产物库与结构化协同资产 | **Java** | 对客户端提供 REST/WS；对本地/云端 Agent 提供 **Streamable HTTP MCP Server** |
 | 轻量任务 DAG、待办派发、版本漂移检测、事件触发器与团队看板 | **Java** | 客户端走 REST + WSS；接收外部 Git / 监控 / 工单 Webhook 与 Cron 触发；按需通过 MCP/Webhook 关联外部 Jira / 飞书项目 |
 | 会话元数据、可见性、Transfer/Fork、租约锁与强制抢占、Event Log 分发 | **Java** | 客户端走 REST + WSS；TypeScript `agent-runtime` 上报带会话单调 `seq` 的 `RuntimeEvent` 写入 Redis Streams + DB |
-| 单 Agent 会话执行 & 内置扩展（审批 / MCP / 后续子 Agent） | **TypeScript (`agent-runtime`)** | 暴露统一 Runtime HTTP + SSE API：`/sessions`、`/sessions/:id/events`、`/sessions/:id/stream`、`/sessions/:id/prompt`、`/steer`、`/follow-up`、`/abort`、`/interactions`，以及 `/skills`、`/settings` |
-| 工具级审批闭环 & IM 群聊 `@CARE` 触发 | **TypeScript + Java** | `agent-runtime` 经 `approval-gate` 与 `PiUiBridge` 上报 `interaction.request` -> Java 推 IM/移动端卡片回调并调 `/sessions/:id/interactions` 唤醒；IM 机器人 `@CARE` 事件经 `platform-hitl` 拉取话题上下文并路由拉起云端会话 |
+| 单 Agent 会话执行 & 内置扩展（审批 / MCP / 后续子 Agent） | **TypeScript (`agent-runtime`)** | 暴露统一 Runtime HTTP + SSE API：`/sessions`、`/sessions/:id/entries`、`/sessions/:id/stream`、`/sessions/:id/start`、`/steer`、`/follow-up`、`/abort`、`/interactions`，以及 `/skills`、`/settings` |
+| 工具级审批闭环 & IM 群聊 `@CARE` 触发 | **TypeScript + Java** | `agent-runtime` 经 `approval-gate` 与 `PiUiBridge` 上报 `interaction.requested` -> Java 推 IM/移动端卡片回调并调 `/sessions/:id/interactions` 唤醒；IM 机器人 `@CARE` 事件经 `platform-hitl` 拉取话题上下文并路由拉起云端会话 |
 
 ### 4.2 契约单一真相源与跨语言同步策略
 
@@ -304,24 +300,26 @@ CARE/
 │   ├── agent-runtime/                        # [已落地] @care/agent-runtime: TS + Node.js 22+ + Hono + pi-sdk 同构运行时
 │   │   ├── package.json                      # pnpm 依赖管理 + esbuild 打包脚本 (dist/cli.js)
 │   │   ├── src/
+│   │   │   ├── index.ts                      # 包统一导出入口
 │   │   │   ├── cli.ts                        # CLI 与 @hono/node-server 启动入口、优雅退出
-│   │   │   ├── config.ts                     # MODE=local|cloud、HOST/PORT、RUNTIME_AUTH_TOKEN、CORS 配置
-│   │   │   ├── server.ts                     # Hono 路由、Bearer 鉴权、Zod 脱敏错误处理、SSE 流式推送
-│   │   │   ├── settings.ts / skills.ts       # ~/.care/settings.json 原子读写（0600）与 SKILL.md 发现
-│   │   │   ├── runtime/                      # 会话编排与实时流管理
-│   │   │   │   ├── session-service.ts        # 单 Session 串行锁、配置与云端校验、协调 Pool / StreamHub / Store
-│   │   │   │   ├── session-pool.ts           # HotSessionPool（热会话缓存、指纹失效与 TTL 回收）
-│   │   │   │   └── session-stream.ts         # SessionStreamHub（单调 seq、Turn 缓冲与多订阅 SSE 扇出）
-│   │   │   ├── pi/                           # 进程内 pi-sdk 集成与代码级扩展
-│   │   │   │   ├── session-factory.ts        # AuthStorage.inMemory / ModelRegistry / DefaultResourceLoader 装配
-│   │   │   │   ├── event-bridge.ts           # PiEventNormalizer（AgentSessionEvent -> RuntimeEvent）
+│   │   │   ├── server/                       # HTTP / SSE 传输壳层
+│   │   │   │   ├── config.ts                 # MODE=local|cloud、HOST/PORT、RUNTIME_AUTH_TOKEN、CORS 配置
+│   │   │   │   ├── errors.ts                 # 显式 HTTP 领域异常（400 / 401 / 404 / 409）
+│   │   │   │   └── server.ts                 # 极薄 Hono 路由、Bearer 鉴权与 SSE 流式推送
+│   │   │   ├── agent/                        # 进程内 pi-sdk 对接与代码级扩展
+│   │   │   │   ├── runtime.ts                # 会话生命周期编排与控制入口（start / steer / followUp / abort）
+│   │   │   │   ├── pi-session.ts             # ModelRuntime 内存凭据 / DefaultResourceLoader / createAgentSession 装配
+│   │   │   │   ├── session-stream.ts         # SessionStreamHub（有界缓冲与多订阅 SSE 扇出）
+│   │   │   │   ├── event-mapper.ts           # Pi AgentSessionEvent -> domain.event 1:1 零损失映射
 │   │   │   │   ├── ui-bridge.ts              # PiUiBridge（ExtensionUIContext -> 内存 Promise 审批/提问）
 │   │   │   │   └── extensions/               # 内置 TS 扩展装配点（approval-gate；后续 MCP / 上下文 / 子 Agent）
-│   │   │   └── storage/                      # 可插拔双层存储抽象
-│   │   │       ├── types.ts                  # RuntimeStore & PiSessionHistoryStore 接口
-│   │   │       ├── sqlite-store.ts           # SqliteRuntimeStore（Node 原生 node:sqlite + WAL）
-│   │   │       └── file-history-store.ts     # FileSessionHistoryStore（策略 A；后续新增策略 B 云端实现）
-│   │   └── tests/                            # 端到端 HTTP/SSE + Fake OpenAI Server 测试与纯逻辑单测
+│   │   │   ├── store/                        # 单一异步数据库存储层（零 .jsonl）
+│   │   │   │   ├── types.ts                  # 异步 SessionStore 接口（适配 SQLite / MySQL / PostgreSQL）
+│   │   │   │   ├── sqlite.ts                 # SqliteSessionStore（sessions + session_entries，WAL）
+│   │   │   │   └── db-session-manager.ts     # SessionManager.inMemory() 水合与实时写库桥接
+│   │   │   └── local/                        # 本地模式专属（~/.care 配置与 SKILL.md 发现）
+│   │   │       ├── paths.ts / settings.ts / skills.ts
+│   │   └── tests/                            # 端到端 HTTP/SSE + SQLite + Fake OpenAI Server 测试
 │   │
 │   └── platform-java/                        # [规划中] Java 企业控制面与工作区后端（Maven / Gradle 多模块）
 │       ├── pom.xml                           # 父工程依赖管理（或 build.gradle.kts）
@@ -352,10 +350,10 @@ CARE/
 | :--- | :--- | :--- |
 | **桌面端 & 前端** | Electron 44 + React 19 + TypeScript 5.9 + Vite + Tailwind CSS v4 + Zustand | 桌面端已落地 `shell/` + `features/` 三大声明式注册表，后续与 Web/H5 共享 `ui-core` 和 `sdk-client` |
 | **共享协议层** | TypeScript + Zod v4（`@care/protocol`） | 前端与运行时直接共享单一真相源；后续接入 Java 控制面时按需单向导出 JSON Schema |
-| **单 Agent 底座** | `@mariozechner/pi-coding-agent`（`pi-sdk`） | 进程内直调 `createAgentSession()`，原生支持代码级 TS `ExtensionFactory` 与纯内存密钥注入 |
+| **单 Agent 底座** | `@earendil-works/pi-coding-agent`（`pi-sdk`） | 进程内直调 `createAgentSession()`，原生支持代码级 TS `ExtensionFactory` 与纯内存密钥注入 |
 | **同构 AI 运行时** | Node.js 22+ + TypeScript + Hono + `node:sqlite` + `esbuild` | 本地复用 Electron 内置 Node（`ELECTRON_RUN_AS_NODE=1`），云端以精简 `node:22-slim` 容器运行，双层存储可插拔切换 |
 | **控制面与工作区后端** | Java 21 + Spring Boot 4.x | 模块化单体起步，便于对接企业现有 Java 体系 |
-| **数据与存储** | 本地 `node:sqlite` + `*.jsonl` / 云端 MySQL + PostgreSQL + Redis（Streams/PubSub/锁）+ S3/MinIO + Git | 本地数据收口 `~/.care/`；云端承接业务、工作区/任务/会话元数据、Event Log 与策略 B 会话历史 |
+| **数据与存储** | 本地 `node:sqlite` / 云端 MySQL + PostgreSQL + Redis（Streams/PubSub/锁）+ S3/MinIO + Git | 本地通过 `SessionStore`（`sessions` + `session_entries`）收口 `~/.care/care.sqlite`（零 `.jsonl`）；云端无缝切换 MySQL/PostgreSQL |
 | **工具集成协议** | MCP（stdio / Streamable HTTP） | 通过 `agent-runtime` 内置 MCP 扩展桥接，形成企业能力与具体 Agent 解耦的标准边界 |
 | **云端沙箱** | Docker（MVP）→ Kubernetes + gVisor / Kata（生产） | 强制隔离 AI 执行环境与业务宿主机 |
 
@@ -369,14 +367,14 @@ CARE/
   * 完成 `services/agent-runtime`（Hono + `node:sqlite` + 进程内 `pi-sdk` + `approval-gate` 内置扩展 + `SKILL.md` 发现 + 崩溃恢复 + 真实 HTTP/SSE 端到端测试）。
   * 完成 `apps/desktop` 桌面工作台全链路闭环（含 `ELECTRON_RUN_AS_NODE=1` 单进程 Node Sidecar、实时流与历史回放同源投影、热插话/排队/中止与内联审批）。
 * **插件扩展与云端最小闭环（进行中 / 下一步）**：
-  * 在 `services/agent-runtime/src/pi/extensions/` 落地内置 MCP 桥接扩展（支持本地 stdio 与远程 Streamable HTTP MCP）、自定义工具与桌面端 Skill / MCP 可视化配置管理。
+  * 在 `services/agent-runtime/src/agent/extensions/` 落地内置 MCP 桥接扩展（复用 `pi-sdk` 1.7+ 内置 `createMcpExtension`）、自定义工具与桌面端 Skill / MCP 可视化配置管理。
   * 完成 Java `platform-ai-gateway` + `platform-auth` 与最小运行闭环：`platform-session` 保存会话与云端运行的关联、运行状态、关键进度事件和审批引用；`platform-hitl` 将进度与审批展示到 H5 / IM 卡片。
   * 完成 Java 单机 Docker 沙箱调度（运行同构 `node:22-slim` + `agent-runtime` 镜像），跑通“桌面提交云端任务 → 关闭桌面端 → 手机查看进度并完成审批 → 任务返回结果”。
 
 Phase 1 的会话能力以单个会话和单次云端运行的关联为中心，支持运行状态查询、关键事件记录和审批展示，为 Phase 2 的双向云端托管与跨人会话流转提供基础数据。
 
 ### Phase 2：双向云端托管、团队工作区与跨人会话流转
-* 实现策略 B `PiSessionHistoryStore`（云端统一 DB/OSS 持久化会话树）与云端 `RuntimeStore`，并打通 **Local ↔ Cloud 双向托管闭环**：实现 WIP Git Ref/Patch 打包还原、路径变量化、无人值守预算/风控护栏、Handover Brief 生成与次日一键拉回本地。
+* 实现云端 `MysqlSessionStore` / `PostgresSessionStore`（直接实现异步 `SessionStore` 接口），并打通 **Local ↔ Cloud 双向托管闭环**：实现 WIP Git Ref/Patch 打包还原、路径变量化、无人值守预算/风控护栏、Handover Brief 生成与次日一键拉回本地。
 * 上线 `platform-workspace`（团队工作区、Git Worktree/分支隔离、云端环境模板、不可变版本化 Artifact Store、团队 Skills 下发）。
 * 扩展 `platform-session`：补齐 `Private/Team` 可见性、**Transfer / Fork 流转**、单写者租约与离线请假强制抢占（Force Takeover）、移交时历史脱敏及执行人 RBAC 身份强制切换。
 * 上线 `platform-mcp-server`，打通工作区产物、结构化协同资产（如对接企业已有在线表格/台账，含细粒度权限与 AI 草稿建议态）及内部工具的受控接入。

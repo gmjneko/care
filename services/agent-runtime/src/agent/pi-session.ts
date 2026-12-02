@@ -1,76 +1,86 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-    AuthStorage,
     createAgentSession,
     DefaultResourceLoader,
     getAgentDir,
-    ModelRegistry,
+    ModelRuntime,
     SettingsManager,
     type AgentSession,
+    type CreateModelRuntimeOptions,
     type ExtensionFactory,
     type SessionManager
-} from '@mariozechner/pi-coding-agent'
+} from '@earendil-works/pi-coding-agent'
 import type { ModelEndpointInput, ThinkingLevel, ToolPolicy } from '@care/protocol'
-import { InvalidInputError } from '../errors.ts'
-import { globalSkillsDirPath } from '../paths.ts'
-import { assembleBuiltinExtensions, type CareTurnFlags } from './extensions/index.ts'
-import { PiUiBridge } from './ui-bridge.ts'
-
-export interface ManagedPiSession {
-    session: AgentSession
-    uiBridge: PiUiBridge
-    historyRef: string
-    setTurnFlags: (patch: Partial<CareTurnFlags>) => void
-    setExtensionErrorHandler: (handler: ((message: string) => void) | null) => void
-    dispose: () => void
-}
-
-export interface CreateManagedPiSessionOptions {
-    sessionId: string
-    workspaceDir: string
-    careHome?: string
-    sessionManager: SessionManager
-    historyRef: string
-    endpoint: ModelEndpointInput | null
-    thinkingLevel: ThinkingLevel | null
-    toolPolicy: ToolPolicy
-    turnFlags: CareTurnFlags
-    skills: readonly string[]
-    extensions: readonly string[]
-    builtinExtensionFactories?: readonly ExtensionFactory[]
-    onExtensionError?: (message: string) => void
-}
+import { globalSkillsDirPath } from '../local/paths.ts'
+import { InvalidInputError } from '../server/errors.ts'
+import { assembleBuiltinExtensions } from './extensions/index.ts'
+import type { PiUiBridge } from './ui-bridge.ts'
 
 const CUSTOM_PROVIDER_ID = 'care-custom'
 const READ_ONLY_TOOLS = ['read', 'grep', 'find', 'ls']
 
-function resolveModelAndRegistry(
+export interface CreatePiSessionOptions {
+    sessionId: string
+    workspaceDir: string
+    careHome?: string
+    sessionManager: SessionManager
+    endpoint: ModelEndpointInput | null
+    thinkingLevel: ThinkingLevel | null
+    toolPolicy: ToolPolicy
+    approvalEnabled: boolean
+    skills: readonly string[]
+    extensions: readonly string[]
+    builtinExtensionFactories?: readonly ExtensionFactory[]
+    uiBridge: PiUiBridge
+    onExtensionError: (message: string) => void
+}
+
+function createInMemoryCredentials(): NonNullable<CreateModelRuntimeOptions['credentials']> {
+    return {
+        async read() {
+            return undefined
+        },
+        async list() {
+            return []
+        },
+        async modify(_providerId, fn) {
+            return fn(undefined)
+        },
+        async delete() {
+            // Pure in-memory no-op
+        }
+    }
+}
+
+async function resolveModelRuntime(
     endpoint: ModelEndpointInput | null,
     thinkingLevel: ThinkingLevel | null
-): {
-    authStorage: AuthStorage
-    modelRegistry: ModelRegistry
-    model: ReturnType<ModelRegistry['find']>
-} {
+): Promise<{
+    modelRuntime: ModelRuntime
+    model: ReturnType<ModelRuntime['getModel']>
+}> {
     if (!endpoint) {
-        // Fall back to host Pi credentials/models when caller leaves endpoint unspecified.
-        const authStorage = AuthStorage.create()
-        const modelRegistry = ModelRegistry.create(authStorage)
-        return { authStorage, modelRegistry, model: undefined }
+        const modelRuntime = await ModelRuntime.create({
+            refreshOnCreate: false,
+            allowModelNetwork: false
+        })
+        return { modelRuntime, model: undefined }
     }
 
-    const authStorage = AuthStorage.inMemory()
-    const modelRegistry = ModelRegistry.inMemory(authStorage)
+    const modelRuntime = await ModelRuntime.create({
+        credentials: createInMemoryCredentials(),
+        modelsPath: null,
+        refreshOnCreate: false,
+        allowModelNetwork: false
+    })
 
-    // Case 1: Custom base_url (proxy / gateway / Ollama) -> register isolated in-memory provider
     if (endpoint.base_url) {
         const providerName = endpoint.provider ?? CUSTOM_PROVIDER_ID
         const effectiveKey = endpoint.api_key ?? 'no-key'
-        authStorage.setRuntimeApiKey(providerName, effectiveKey)
+        await modelRuntime.setRuntimeApiKey(providerName, effectiveKey)
 
-        const enableReasoning = thinkingLevel !== null && thinkingLevel !== 'off'
-        modelRegistry.registerProvider(providerName, {
+        modelRuntime.registerProvider(providerName, {
             baseUrl: endpoint.base_url,
             apiKey: effectiveKey,
             api: endpoint.api_protocol,
@@ -80,7 +90,7 @@ function resolveModelAndRegistry(
                     name: endpoint.model,
                     api: endpoint.api_protocol,
                     baseUrl: endpoint.base_url,
-                    reasoning: enableReasoning,
+                    reasoning: thinkingLevel !== null && thinkingLevel !== 'off',
                     input: ['text', 'image'],
                     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
                     contextWindow: 128_000,
@@ -89,16 +99,15 @@ function resolveModelAndRegistry(
             ]
         })
 
-        const resolved = modelRegistry.find(providerName, endpoint.model)
+        const resolved = modelRuntime.getModel(providerName, endpoint.model)
         if (!resolved) {
             throw new InvalidInputError(
                 `Failed to register custom model '${endpoint.model}' for provider '${providerName}'`
             )
         }
-        return { authStorage, modelRegistry, model: resolved }
+        return { modelRuntime, model: resolved }
     }
 
-    // Case 2: Built-in provider with optional runtime API key override
     const providerName = endpoint.provider
     if (!providerName) {
         throw new InvalidInputError(
@@ -106,15 +115,15 @@ function resolveModelAndRegistry(
         )
     }
     if (endpoint.api_key) {
-        authStorage.setRuntimeApiKey(providerName, endpoint.api_key)
+        await modelRuntime.setRuntimeApiKey(providerName, endpoint.api_key)
     }
-    const resolved = modelRegistry.find(providerName, endpoint.model)
+    const resolved = modelRuntime.getModel(providerName, endpoint.model)
     if (!resolved) {
         throw new InvalidInputError(
             `Unknown model '${endpoint.model}' for provider '${providerName}'`
         )
     }
-    return { authStorage, modelRegistry, model: resolved }
+    return { modelRuntime, model: resolved }
 }
 
 function collectSkillPaths(
@@ -142,43 +151,34 @@ function collectSkillPaths(
     return paths
 }
 
-export async function createManagedPiSession(
-    options: CreateManagedPiSessionOptions
-): Promise<ManagedPiSession> {
-    if (!existsSync(options.workspaceDir)) {
-        throw new InvalidInputError(`Workspace directory does not exist: ${options.workspaceDir}`)
-    }
-
+/**
+ * Assembles an isolated in-process `pi-sdk` `AgentSession` with in-memory credentials,
+ * built-in CARE extensions, and bound UI/error callbacks.
+ */
+export async function createPiSession(options: CreatePiSessionOptions): Promise<AgentSession> {
     for (const extPath of options.extensions) {
         if (!existsSync(extPath)) {
             throw new InvalidInputError(`Configured extension path does not exist: ${extPath}`)
         }
     }
 
-    const { authStorage, modelRegistry, model } = resolveModelAndRegistry(
+    const { modelRuntime, model } = await resolveModelRuntime(
         options.endpoint,
         options.thinkingLevel
     )
-
-    const uiBridge = new PiUiBridge()
-    let turnFlags: CareTurnFlags = { ...options.turnFlags }
-    let extensionErrorHandler: ((message: string) => void) | null = null
 
     const extensionFactories = assembleBuiltinExtensions(
         {
             sessionId: options.sessionId,
             workspaceDir: options.workspaceDir,
-            uiBridge,
-            getTurnFlags: () => turnFlags
+            approvalEnabled: options.approvalEnabled,
+            uiBridge: options.uiBridge
         },
         options.builtinExtensionFactories
     )
 
-    // When no CARE endpoint is configured, honor host ~/.pi/agent/settings.json defaultProvider/defaultModel.
     const settingsManager = options.endpoint
-        ? SettingsManager.inMemory({
-              enableInstallTelemetry: false
-          })
+        ? SettingsManager.inMemory()
         : SettingsManager.create(options.workspaceDir, getAgentDir())
 
     const resourceLoader = new DefaultResourceLoader({
@@ -207,8 +207,7 @@ export async function createManagedPiSession(
 
     const { session } = await createAgentSession({
         cwd: options.workspaceDir,
-        authStorage,
-        modelRegistry,
+        modelRuntime,
         model,
         thinkingLevel: options.thinkingLevel ?? undefined,
         sessionManager: options.sessionManager,
@@ -218,31 +217,11 @@ export async function createManagedPiSession(
     })
 
     await session.bindExtensions({
-        uiContext: uiBridge.createExtensionUIContext(),
+        uiContext: options.uiBridge.createExtensionUIContext(),
         onError: (err) => {
-            const msg = err?.error ? String(err.error) : 'Unknown extension error'
-            if (extensionErrorHandler) {
-                extensionErrorHandler(msg)
-            } else {
-                options.onExtensionError?.(msg)
-            }
+            options.onExtensionError(err?.error ? String(err.error) : 'Unknown extension error')
         }
     })
 
-    return {
-        session,
-        uiBridge,
-        historyRef: options.historyRef,
-        setTurnFlags: (patch) => {
-            turnFlags = { ...turnFlags, ...patch }
-        },
-        setExtensionErrorHandler: (handler) => {
-            extensionErrorHandler = handler
-        },
-        dispose: () => {
-            extensionErrorHandler = null
-            uiBridge.detachTurn()
-            session.dispose()
-        }
-    }
+    return session
 }
