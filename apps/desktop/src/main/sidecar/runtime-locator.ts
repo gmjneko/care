@@ -31,14 +31,15 @@ function findAgentRuntimeDir(): string | null {
  *
  * - Packaged Electron builds run the bundled `resources/runtime/cli.js` using Electron's embedded
  *   Node runtime (`ELECTRON_RUN_AS_NODE=1`) — zero external Node/Python/CLI dependencies.
- * - Local development runs `services/agent-runtime` directly via `pnpm` (or prebuilt `dist/cli.js`).
+ * - Local development uses the same Node runtime and loads the TypeScript entry through `tsx`.
  */
 export function resolveSidecarLaunchSpec(port: number): RuntimeLaunchSpec {
+  const runtimeArgs = ['--mode', 'local', '--host', '127.0.0.1', '--port', String(port)]
   const overrideEntry = process.env.CARE_RUNTIME_ENTRY?.trim()
   if (overrideEntry) {
     return {
       command: process.execPath,
-      args: [overrideEntry, '--mode', 'local', '--host', '127.0.0.1', '--port', String(port)],
+      args: [overrideEntry, ...runtimeArgs],
       cwd: app.getPath('home'),
       env: { ELECTRON_RUN_AS_NODE: '1' }
     }
@@ -48,7 +49,7 @@ export function resolveSidecarLaunchSpec(port: number): RuntimeLaunchSpec {
   if (app.isPackaged && existsSync(packagedEntry)) {
     return {
       command: process.execPath,
-      args: [packagedEntry, '--mode', 'local', '--host', '127.0.0.1', '--port', String(port)],
+      args: [packagedEntry, ...runtimeArgs],
       cwd: app.getPath('home'),
       env: { ELECTRON_RUN_AS_NODE: '1' }
     }
@@ -61,10 +62,11 @@ export function resolveSidecarLaunchSpec(port: number): RuntimeLaunchSpec {
     )
   }
 
-  const pnpmBin = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
+  const entry = join(runtimeDir, 'src', 'cli.ts')
   return {
-    command: pnpmBin,
-    args: ['start', '--', '--mode', 'local', '--host', '127.0.0.1', '--port', String(port)],
-    cwd: runtimeDir
+    command: process.execPath,
+    args: ['--import', 'tsx', entry, ...runtimeArgs],
+    cwd: runtimeDir,
+    env: { ELECTRON_RUN_AS_NODE: '1' }
   }
 }
